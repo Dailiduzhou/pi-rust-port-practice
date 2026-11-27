@@ -12,7 +12,7 @@
 - **Current Stage**: `01` — `事件流内核与终止语义` ([01-event-stream-kernel.md](stages/01-event-stream-kernel.md))
 - **Status**: `in_progress`
 - **Scaffolding Tier**: `early-`（v2 超轻脚手架：状态字段已给出、`result()` 用 `poll_fn`、按 STEP 1→5 推进）
-- **Diff Anchor**: 待确认 —— scaffold v2 改动尚未提交（相对 `c349df2` 增加了 STEP 拆解、`SharedState` 字段与 API 小抄）
+- **Diff Anchor**: `b88fd07`（`chore(stage-01): simplify scaffold to step-by-step v2`）
 - **Next Concrete Action**: 打开 `crates/pi-ai-core/src/event_stream.rs`，按文件头注释与 STEP 1→5 依次实现，先只做 STEP 1/2/3/5 再跑：
   ```bash
   cargo test -p pi-ai-core --test queue      # 5 passed 后再往下
