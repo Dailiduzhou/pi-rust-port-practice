@@ -1,6 +1,6 @@
-//! Stage 1 验收测试：事件流内核的缓冲、唤醒、终止与结果解析语义。
+//! STEP 2 验收测试：`result()` 与两个方向的唤醒。
 //!
-//! 学习者只实现 `src/event_stream.rs`；本文件与 `src/faux.rs` 都是脚手架。
+//! 先让 `cargo test -p pi-ai-core --test queue` 变绿，再来跑这个文件。
 
 use std::time::Duration;
 
@@ -45,22 +45,6 @@ fn done_event() -> AssistantMessageEvent {
 }
 
 #[tokio::test]
-async fn buffers_events_and_ignores_pushes_after_terminal() {
-    let stream = AssistantMessageEventStream::new();
-    stream.push(start_event());
-    stream.push(delta_event("hello"));
-    stream.push(done_event());
-    stream.push(delta_event("ignored"));
-    stream.end(None);
-
-    let events: Vec<AssistantMessageEvent> = stream.collect().await;
-    assert_eq!(
-        events,
-        vec![start_event(), delta_event("hello"), done_event()]
-    );
-}
-
-#[tokio::test]
 async fn done_event_resolves_result_independently_of_consumption() {
     let stream = AssistantMessageEventStream::new();
     let consumer = stream.clone();
@@ -70,9 +54,12 @@ async fn done_event_resolves_result_independently_of_consumption() {
     stream.push(done_event());
     stream.end(None);
 
+    // 先拿结果、后消费事件：两条通道互不依赖。
+    let message = result_fut.await;
+    assert_eq!(message, final_message());
+
     let events: Vec<AssistantMessageEvent> = consumer.collect().await;
-    assert_eq!(events.len(), 2);
-    assert_eq!(result_fut.await, final_message());
+    assert_eq!(events, vec![start_event(), done_event()]);
 }
 
 #[tokio::test]
