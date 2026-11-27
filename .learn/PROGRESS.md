@@ -12,7 +12,7 @@
 - **Current Stage**: `01` — `事件流内核与终止语义` ([01-event-stream-kernel.md](stages/01-event-stream-kernel.md))
 - **Status**: `in_progress`
 - **Scaffolding Tier**: `early`
-- **Diff Anchor**: `initial scaffold files: Cargo.toml, crates/pi-ai-core/{Cargo.toml,src/types.rs,src/event_stream.rs,src/faux.rs,src/lib.rs,tests/event_stream.rs,examples/stream_demo.rs}`（尚未提交）
+- **Diff Anchor**: `c349df2`（`chore(stage-01): scaffold event stream kernel`）
 - **Next Concrete Action**: 阅读 `crates/pi-ai-core/src/event_stream.rs`，实现内部状态与 `new/push/end/result/poll_next`，然后运行：
   ```bash
   cargo test -p pi-ai-core --test event_stream
