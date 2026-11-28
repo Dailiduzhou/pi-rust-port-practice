@@ -10,13 +10,13 @@
 
 ## Current Pointer
 - **Current Stage**: `01` — `事件流内核与终止语义` ([01-event-stream-kernel.md](stages/01-event-stream-kernel.md))
-- **Status**: `in_progress`
+- **Status**: `ready_for_next_stage`
 - **Scaffolding Tier**: `early-`（v2 超轻脚手架：状态字段已给出、`result()` 用 `poll_fn`、按 STEP 1→5 推进）
 - **Diff Anchor**: `b88fd07`（`chore(stage-01): simplify scaffold to step-by-step v2`）
-- **Next Concrete Action**: 打开 `crates/pi-ai-core/src/event_stream.rs`，按文件头注释与 STEP 1→5 依次实现，先只做 STEP 1/2/3/5 再跑：
+- **Next Concrete Action**: Stage 01 已全部关闭（Functional + Transfer）。下一步按需生成 Stage 02（OpenAI-compatible SSE 增量解析）。
   ```bash
-  cargo test -p pi-ai-core --test queue      # 5 passed 后再往下
-  cargo test -p pi-ai-core --test wake_result # STEP 4：result() + 唤醒
+  cargo test -p pi-ai-core                   # 当前：15 passed（13 验收 + 2 transfer）
+  cargo run -p poll-playground               # poll/Waker 教学示例
   ```
 
 ## Roadmap & Mastery Log
@@ -25,7 +25,7 @@
 
 | Stage | Title | Target Capability ("In X, independently Y") | Dependencies | Functional | Transfer | Evidence / Card |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| 01 | 事件流内核与终止语义（v2 简化） | 在生产者与消费者并发运行时，独立实现可缓冲、可唤醒、`result()` 独立的 `AssistantMessageEventStream` | 无 | `pending` | `pending` | [01-event-stream-kernel.md](stages/01-event-stream-kernel.md) |
+| 01 | 事件流内核与终止语义（v2 简化） | 在生产者与消费者并发运行时，独立实现可缓冲、可唤醒、`result()` 独立的 `AssistantMessageEventStream` | 无 | `pass` | `pass` | [01-event-stream-kernel.md](stages/01-event-stream-kernel.md) |
 | 02 | OpenAI-compatible SSE 增量解析 | 在任意字节分块与 UTF-8 截断下，独立把 Chat Completions SSE 流转成 text/thinking 事件，且不整体缓冲 | 01 | — | — | *(planned)* |
 | 03 | 工具调用流式聚合 | 在参数分片、index/id 交错时，独立归并 `toolcall_*` 事件并产出完整 `ToolCall` | 02 | — | — | *(planned)* |
 | 04 | 增量 JSON 参数快照 | 在参数文本未闭合/格式错误时，独立让 `toolcall_delta` 的 `partial.arguments` 实时可用 | 03 | — | — | *(planned)* |
@@ -34,12 +34,28 @@
 | 07 | Provider 注册表、重试与溢出 | 在多 provider 场景下，独立做适配器注册、429/5xx 重试与 context overflow 识别 | 06 | — | — | *(planned)* |
 
 ### Verified Evidence Log
-*(每关完成后追加一条；Stage 01 尚未完成。)*
+- **Stage 01 · Functional — pass**
+  - 命令：`cargo test -p pi-ai-core` → `tests/queue.rs` 5 passed、`tests/wake_result.rs` 8 passed、doc-test 1 ignored，共 13 passed / 0 failed。
+  - diff 审查（`git diff b88fd07 -- crates/pi-ai-core/src/event_stream.rs`）：无绕过。
+    - `poll_next` 是真增量拉取：`queue.pop_front()` → `terminated` → 登记 `consumer_waker` → `Pending`，无 spawn/collect/block_on。
+    - `push` 与 `end` 都在 `Mutex` 内改状态并 `take()` + `wake()` 两个 waker；终止事件先解析 `result` 再入队，事件不丢。
+    - `result()` 用 `poll_fn` + 结果槽，独立于消费速率；`end(None)` 后保持 `Pending`。
+    - 状态全部在 `Arc<Mutex<SharedState>>` 内，`Send + Sync + 'static` 约束由编译期测试守住。
+- **Stage 01 · Transfer — pass**（Variation 1：两个睡眠者同时在场）
+  - 命令：`cargo test -p pi-ai-core --test transfer` → `one_terminal_event_wakes_both_waiters`、`waiters_receive_their_own_channel_value` 均 ok（全部 15 passed）。
+  - 机制确认（学习者口述，判定正确）：
+    1. `push` 内部把 `consumer_waker` `take()` 出来并 `wake()`；**不需要存回去**，因为被叫醒的一方下次进入 `poll_next` 会登记一个新的 waker，且"槽有值"的语义就是"有人在睡"，叫醒后必须变回空槽。
+    2. 槽为空时只入队不算丢事件：事件已在 `state.queue` 里，下次 `poll_next` 会 `pop_front` 取出。
+- **Stage 01 · 遗留可改进（非绕过）**：`push` 对**每条**事件都唤醒 `result_waker`，结果未就绪时会造成无意义的 result 重轮询；可在 `result.is_some()` 时才唤醒。
 
 ## Stuck Points & Deferred Re-checks
 - **Active Stuck Points**:
   - **Rust 原生 API 生疏**（2025-xx，Stage 01 开始时反馈）：对 `VecDeque`、`Arc<Mutex<>>`、`Waker`、手写 `Future` 完全没印象。
     - 已处置：Stage 01 降级为 `early-`（v2）——给出 `SharedState` 字段、STEP 1→5 编号提示、文件头 API 小抄、`result()` 改用 `poll_fn` 不用手写 Future、验收测试拆成 `tests/queue.rs` 与 `tests/wake_result.rs` 两个可分别变绿的窗口。
     - 后续观察：若 STEP 1/2 仍然卡壳，下一步只保留 `push/end/poll_next`，把 `result()` 挪到 `01b` 微关卡。
+  - ~~**`poll` / `Waker` 机制卡点**~~ → **已解决**（Stage 01 transfer 阶段通过口述机制确认）：
+    - 卡点现象：在 `poll_next` 里写了 `self.result().await`（E0728），并困惑两个 waker 槽的作用。
+    - 处置：新增独立 crate `crates/poll-playground`（最小执行器 + `ToyDelay` 存 waker + 无 waker 的 `Stream` + 丢失唤醒演示），按 tokio tutorial *Async in depth* 讲解"poll 里不能再 await"；再用 `tests/transfer.rs` 的两个 `WakeCounter` 把"两个睡眠者"变成可观测计数器。
+    - 复检结论：能正确说明 `take()`+`wake()` 与"空槽 = 没人在睡"；能说明"入队 = 不丢事件"。
 - **Deferred Re-checks**:
   - *(暂无)*

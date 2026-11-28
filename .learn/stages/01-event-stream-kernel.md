@@ -36,7 +36,7 @@
 - **How the target language/runtime differs**:
   - TS 是拉取协议且等待者可多个、`push` 能“直接交付”；Rust 的 `Stream` 是单消费者拉取，用**队列 + 唤醒**保证顺序。
   - TS 的 Promise 可任意次 `await`；Rust 的 `result()` 要自己做“结果缓存 + 可重复等待”（`poll_fn` + 结果槽位即可）。
-  - TS 闭包 `isComplete`/`extractResult` 在 Rust 里已由脚手架的 `is_terminal()` / `terminal_message()` 提供。
+  - TS 闭包 `isComplete`/`extractResult` 在 Rust 里已由脚手架的 `is_terminal()` / `terminal_message_ref()` 提供（借用版，不抢走事件）。
   - `AbortSignal`/`try-finally` 清理在 Rust 由 `Drop` 承担，本关不涉及取消。
 
 ## 3. New Observable Behavior
@@ -61,20 +61,24 @@
 
 - **已知的脚手架**：`SharedState` 的 5 个字段（`queue: VecDeque<_>`、`terminated: bool`、`result: Option<_>`、`consumer_waker`、`result_waker`）与 `AssistantMessageEventStream { state: Arc<Mutex<SharedState>> }` 已给出。你可以改字段，但改之前想清楚四个问题：事件放哪、是否终止、结果放哪、谁在等。
 - **Rust API 小抄**已写在 `event_stream.rs` 文件头注释里（`VecDeque::push_back/pop_front`、`Arc::clone`、`Mutex::lock().unwrap()`、`Option::take`、`Waker::wake`、`Pin::get_mut`、`poll_fn`）。
-- **注意点**：`terminal_message(self)` 按值消费事件，所以要先 clone 再取结果，或者用 `matches!` 判断后再入队。
+- **注意点**：想“既解析结果、又把事件交给消费者”，用借用版 `event.terminal_message_ref()` 再 `.clone()` 一次 payload；不要先把 `event` 按值消费掉。
 
 ### What Is Prepared for You (Scaffold & Harness)
 
-- `crates/pi-ai-core/src/types.rs`：归一化 `AssistantMessage` / `ContentBlock` / `Usage` / `StopReason` / `AssistantMessageEvent`，含 `kind()`、`is_terminal()`、`terminal_message()`。
+- `crates/pi-ai-core/src/types.rs`：归一化 `AssistantMessage` / `ContentBlock` / `Usage` / `StopReason` / `AssistantMessageEvent`，含 `kind()`、`is_terminal()`、`terminal_message_ref()`。
 - `crates/pi-ai-core/src/faux.rs`：脚本化 provider，用你的 `push` 产生一条完整流；`spawn_scripted()` 与消费者并发运行。
 - `crates/pi-ai-core/tests/queue.rs`（5 个测试，STEP 1/2/3/5，不含 `result()`）+ `tests/wake_result.rs`（8 个测试，STEP 4 与唤醒）。
 - `crates/pi-ai-core/examples/stream_demo.rs`：可观察行为 demo。
+- `crates/poll-playground/`（独立 crate，不依赖 `pi-ai-core`，随便改随便删）：手写 `poll`/`Waker` 的可运行教学示例 —— 最小执行器、`ToyDelay`（存 waker + 交线程 + `wake()`）、不需要 waker 的 `Stream`、以及"忘记 wake 就永久挂住"的演示：
+  ```bash
+  cargo run -p poll-playground
+  ```
 - 依赖已接好：`futures-core`、`futures-util`、`tokio`（rt-multi-thread/macros/sync/time）、`serde_json`。
 
 ## 5. Acceptance Command & Anti-Bypass Criteria
 
 ```bash
-cargo test -p pi-ai-core            # 期望 13 passed
+cargo test -p pi-ai-core            # 期望 15 passed（13 验收 + 2 transfer）
 cargo run -p pi-ai-core --example stream_demo
 ```
 
@@ -88,7 +92,10 @@ cargo run -p pi-ai-core --example stream_demo
 
 ## 6. Transfer Challenge *(Unlocked after Functional Pass)*
 
-- **Variation**（选 1 个即可，10 分钟内）：
+- **已选定 Variation 1**，脚手架已就位：`crates/pi-ai-core/tests/transfer.rs`（2 个测试，手动 poll + 两个 `WakeCounter`，零 sleep 零 spawn，完全确定性）。
+  - `one_terminal_event_wakes_both_waiters`：两个睡眠者同时在场，数"各被唤醒几次"，专门暴露"两个槽合并成一个"或"只唤醒一边"。
+  - `waiters_receive_their_own_channel_value`：非终止事件只改变事件通道，`result()` 必须仍 `Pending`。
+- **其它备选 Variation**（选 1 个即可，10 分钟内）：
   1. **慢消费者**：消费者取出前几条后 sleep，生产者一次性连续 `push` 20 条 `TextDelta` 再 `end(Some(final_message))`；断言 20 条顺序正确、一条不丢、`result()` 为最终消息。
   2. **消费者提前 drop**：只取 3 条后 drop 消费者，生产者继续 `push` 并 `end(None)`；要求不 panic、不死锁。
 - **口头机制题**：消费者 drop 之后，你的 `push` 是继续入队还是直接丢弃？和 TS `EventStream` 的 `waiting` 队列相比差在哪，为什么在 Rust 单消费者 `Stream` 下可以接受？
@@ -98,3 +105,5 @@ cargo run -p pi-ai-core --example stream_demo
 
 - 参考实现：`packages/ai/src/utils/event-stream.ts`、`src/types.ts#L833-L849`、`test/event-stream.test.ts`
 - Rust 文档（只查需要的部分）：`std::collections::VecDeque`、`std::task::Waker`、`std::sync::Mutex`、`futures_core::Stream::poll_next`、`futures_util::future::poll_fn`、`Pin::get_mut`
+- tokio tutorial *Async in depth*：`Future` 与 `Poll` 契约、Task wake ups with `Waker`（`Delay` 例子）、执行器循环
+- tokio 源码里同一形状的"标准答案"：`tokio::sync::mpsc::Receiver::poll_recv`（内部就是"队列 → 终态 → 登记 waker"）

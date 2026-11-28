@@ -97,7 +97,15 @@ impl AssistantMessageEventStream {
         // - 队列用 `VecDeque::new()`
         // - `terminated: false`、`result: None`、两个 waker 都是 `None`
         // - 外层用 `Arc::new(Mutex::new(SharedState { .. }))`
-        todo!("STEP 1: 构造空的 SharedState")
+        AssistantMessageEventStream {
+            state: Arc::new(Mutex::new(SharedState {
+                queue: VecDeque::new(),
+                terminated: false,
+                result: None,
+                consumer_waker: None,
+                result_waker: None,
+            })),
+        }
     }
 
     /// 生产者推送一条事件。若流已终止，静默忽略。
@@ -106,13 +114,34 @@ impl AssistantMessageEventStream {
         // STEP 2
         // 1) `let mut state = self.state.lock().unwrap();`
         // 2) 若 `state.terminated` → 直接 `return`（终止后的事件一律丢弃）
-        // 3) 若 `event.is_terminal()` → 解析结果。注意 `terminal_message(self)` 按值消费事件，
-        //    所以要么先 clone 再取，要么先用 `matches!` 判断。
+        // 3) 若 `event.is_terminal()` → 解析结果。推荐用借用版：
+        //    `if let Some(message) = event.terminal_message_ref() { state.result = Some(message.clone()); }`
+        //    它只借 payload，所以 event 之后仍可入队。
         // 4) `state.queue.push_back(event);`
         // 5) 把两个 waker `take()` 出来并 `wake()`。
         //    小技巧：先 take 再唤醒，可以避免"唤醒时的回调又去 lock 同一把锁"。
         //    如果想让锁尽早释放，可以在唤醒前先 `drop(state);`。
-        todo!("STEP 2: 入队 + 解析终止结果 + 唤醒等待者")
+        let mut state = self.state.lock().unwrap();
+        if state.terminated {
+            return;
+        }
+        if event.is_terminal() {
+            state.terminated = true;
+            if let Some(msg) = event.terminal_message_ref() {
+                state.result = Some(msg.clone())
+            }
+        }
+        // 入队
+        state.queue.push_back(event);
+
+        let w = state.consumer_waker.take();
+        if let Some(w) = w {
+            w.wake();
+        }
+        let w = state.result_waker.take();
+        if let Some(w) = w {
+            w.wake();
+        }
     }
 
     /// 结束事件流。`Some(message)` 同时解析 `result()`。
@@ -123,7 +152,20 @@ impl AssistantMessageEventStream {
         // 2) `state.terminated = true;`
         // 3) `if let Some(message) = result { state.result = Some(message); }`
         // 4) 唤醒两个 waker（同 STEP 2 的做法）
-        todo!("STEP 3: 关闭流 + 可选解析结果 + 唤醒等待者")
+        let mut state = self.state.lock().unwrap();
+        state.terminated = true;
+        if let Some(msg) = result {
+            state.result = Some(msg)
+        }
+
+        let w = state.consumer_waker.take();
+        if let Some(w) = w {
+            w.wake();
+        }
+        let w = state.result_waker.take();
+        if let Some(w) = w {
+            w.wake();
+        }
     }
 
     /// 等待最终结果。与事件消费相互独立。
@@ -142,7 +184,15 @@ impl AssistantMessageEventStream {
         // .await
         //
         // 要点：结果没就绪时必须登记 waker，否则 push/end 没有人可唤醒 → 测试超时。
-        todo!("STEP 4: 用 poll_fn 实现 result()")
+        futures_util::future::poll_fn(|cx| {
+            let mut state = self.state.lock().unwrap();
+            if let Some(message) = &state.result {
+                return Poll::Ready(message.clone());
+            }
+            state.result_waker = Some(cx.waker().clone());
+            Poll::Pending
+        })
+        .await
     }
 }
 
@@ -163,6 +213,16 @@ impl Stream for AssistantMessageEventStream {
         // 2) 队列非空 → `return Poll::Ready(Some(event))`
         // 3) 已终止 → `return Poll::Ready(None)`
         // 4) 否则登记 `consumer_waker` 并 `Poll::Pending`
-        todo!("STEP 5: 队列 → 终止 → 注册 waker 的三段式")
+        let this = self.get_mut();
+        let mut state = this.state.lock().unwrap();
+
+        if let Some(e) = state.queue.pop_front() {
+            return Poll::Ready(Some(e));
+        }
+        if state.terminated {
+            return Poll::Ready(None);
+        }
+        state.consumer_waker = Some(cx.waker().clone());
+        Poll::Pending
     }
 }

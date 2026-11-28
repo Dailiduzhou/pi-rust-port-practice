@@ -306,8 +306,17 @@ impl AssistantMessageEvent {
         matches!(self, Self::Done { .. } | Self::Error { .. })
     }
 
-    /// 取出终止事件携带的最终消息。非终止事件返回 `None`。
-    pub fn terminal_message(self) -> Option<AssistantMessage> {
+    /// 借出终止事件携带的最终消息。非终止事件返回 `None`。
+    ///
+    /// 只借用 payload，所以事件本身之后仍可入队：
+    ///
+    /// ```ignore
+    /// if let Some(message) = event.terminal_message_ref() {
+    ///     state.result = Some(message.clone());
+    /// }
+    /// state.queue.push_back(event); // event 仍然可用
+    /// ```
+    pub fn terminal_message_ref(&self) -> Option<&AssistantMessage> {
         match self {
             Self::Done { message, .. } => Some(message),
             Self::Error { error, .. } => Some(error),
