@@ -56,6 +56,53 @@ fn awkward_chunk_sizes_are_identical() {
     }
 }
 
+/// 差分守卫：把 body 在**每一个**字节位置切成两段（以及切成三段），
+/// 结果都必须和整段喂入完全一致。
+///
+/// 这是对“增量解码”最强的一条约束：任何依赖“某帧恰好没被切开”的实现都会在这里露馅。
+#[test]
+fn every_two_way_split_is_identical() {
+    let whole = decode_all(BODY.len());
+    let mut mismatches: Vec<usize> = Vec::new();
+
+    for split in 0..=BODY.len() {
+        let mut decoder = SseDecoder::new();
+        let mut out = Vec::new();
+        out.extend(decoder.push(&BODY[..split]));
+        out.extend(decoder.push(&BODY[split..]));
+        if out != whole {
+            mismatches.push(split);
+        }
+    }
+
+    assert!(
+        mismatches.is_empty(),
+        "在切分位置 {mismatches:?} 处结果与整段喂入不一致（共 {} 个位置）",
+        mismatches.len()
+    );
+}
+
+/// 差分守卫之二：切成三段（两个切分点），只抽样，避免 O(n²) 太慢。
+#[test]
+fn sampled_three_way_splits_are_identical() {
+    let whole = decode_all(BODY.len());
+    let step = 7; // 与 506 字节的 fixture 互质，覆盖各种偏移
+
+    for first in (0..=BODY.len()).step_by(step) {
+        for second in (first..=BODY.len()).step_by(step) {
+            let mut decoder = SseDecoder::new();
+            let mut out = Vec::new();
+            out.extend(decoder.push(&BODY[..first]));
+            out.extend(decoder.push(&BODY[first..second]));
+            out.extend(decoder.push(&BODY[second..]));
+            assert_eq!(
+                out, whole,
+                "切分点 ({first}, {second}) 处结果与整段喂入不一致"
+            );
+        }
+    }
+}
+
 #[test]
 fn first_frame_is_returned_before_the_rest_arrives() {
     let mut decoder = SseDecoder::new();

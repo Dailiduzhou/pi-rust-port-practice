@@ -54,9 +54,9 @@ buffer: Vec<u8>   // 还没凑成完整帧的原始字节
 
 ## 3. New Observable Behavior
 
-- `cargo test -p pi-ai-core --test sse_decode` → 11 passed（整段/逐字节/怪分片大小结果一致、半帧滞留、CRLF、注释与非 data 字段、JSON 映射）。
+- `cargo test -p pi-ai-core --test sse_decode` → 13 passed（整段/逐字节/怪分片/全位置二段切/抽样三段切结果一致、半帧滞留、CRLF、注释与非 data 字段、JSON 映射）。
 - `cargo test -p pi-ai-core --test sse_events` → 3 passed（事件序列 `start → thinking_* → text_* → thinking_end → text_end → done`、半截 body 就有事件、没有 `finish_reason` 时只关流不伪造结果）。
-- 整体：`cargo test -p pi-ai-core` → 29 passed（Stage 01 的 15 + 本关 14）。
+- 整体：`cargo test -p pi-ai-core` → 31 passed（Stage 01 的 15 + 本关 16）。
 
 ## 4. Code Entrypoints & Implementation Scope
 
@@ -84,7 +84,7 @@ buffer: Vec<u8>   // 还没凑成完整帧的原始字节
 ## 5. Acceptance Command & Anti-Bypass Criteria
 
 ```bash
-cargo test -p pi-ai-core --test sse_decode   # 11 passed
+cargo test -p pi-ai-core --test sse_decode   # 13 passed
 cargo test -p pi-ai-core --test sse_events   # 3 passed
 ```
 
@@ -97,7 +97,7 @@ cargo test -p pi-ai-core --test sse_events   # 3 passed
 
 ## 6. Transfer Challenge *(Unlocked after Functional Pass)*
 
-- **Variation A（边界扰动，推荐）**：新增一个测试，把 `body` 在所有可能的位置切成**两段**（`for split in 0..=body.len()`），每段都要得到与整段喂入完全一致的载荷序列。
+- ~~**Variation A（边界扰动）**~~ → **已升级为常驻测试**：`every_two_way_split_is_identical`（`for split in 0..=BODY.len()` 全部两段切）与 `sampled_three_way_splits_are_identical`（抽样三段切）。已用"只在新的那一片里找帧边界"的典型 bug 验证过：这两个测试 + `one_byte_at_a_time` + `incomplete_frame_stays_in_the_buffer` 会同时变红。
 - **Variation B（协议怪相）**：构造 `data:` 后**没有空格**的帧（`data:{"a":1}`）、一行里多个 `data:` 字段、以及帧末尾残留 `\r` 的混用情况，让它和 `\n\n` 帧共存。
 - **口头机制题**：为什么"逐片 `String::from_utf8`"会炸，而"攒到帧边界再 `from_utf8`"不会？如果你把 `buffer` 换成 `String`（UTF-8 文本缓冲）会发生什么？
 - 可以明确说"跳过 transfer"；跳过会单独记录并在后续 Stage（03 工具调用分片）自然复检。
