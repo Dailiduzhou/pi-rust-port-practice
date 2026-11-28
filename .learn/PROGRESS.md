@@ -12,7 +12,7 @@
 - **Current Stage**: `02` — `OpenAI-compatible SSE 增量解析` ([02-sse-incremental-parsing.md](stages/02-sse-incremental-parsing.md))
 - **Status**: `in_progress`
 - **Scaffolding Tier**: `early-`（与 01 同密度：`buffer` 字段已给出、STEP 1→3 编号提示、fixture + 适配器齐备）
-- **Diff Anchor**: `5a64eb5`（`chore(stage-02): scaffold sse decoder`）
+- **Diff Anchor**: `011b227`（`chore(stage-02): add differential split guards`，含脚手架 + 差分守卫）
 - **Next Concrete Action**: 打开 `crates/pi-ai-core/src/sse.rs`，按 STEP 1→2→3 实现，然后：
   ```bash
   cargo test -p pi-ai-core --test sse_decode   # 11 passed 后再往下
