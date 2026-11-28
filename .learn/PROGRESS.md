@@ -9,14 +9,14 @@
 - **Repo Mode**: `standalone learning repo`（当前 `pi-rust-port-practice`）
 
 ## Current Pointer
-- **Current Stage**: `01` — `事件流内核与终止语义` ([01-event-stream-kernel.md](stages/01-event-stream-kernel.md))
-- **Status**: `ready_for_next_stage`
-- **Scaffolding Tier**: `early-`（v2 超轻脚手架：状态字段已给出、`result()` 用 `poll_fn`、按 STEP 1→5 推进）
-- **Diff Anchor**: `b88fd07`（`chore(stage-01): simplify scaffold to step-by-step v2`）
-- **Next Concrete Action**: Stage 01 已全部关闭（Functional + Transfer）。下一步按需生成 Stage 02（OpenAI-compatible SSE 增量解析）。
+- **Current Stage**: `02` — `OpenAI-compatible SSE 增量解析` ([02-sse-incremental-parsing.md](stages/02-sse-incremental-parsing.md))
+- **Status**: `in_progress`
+- **Scaffolding Tier**: `early-`（与 01 同密度：`buffer` 字段已给出、STEP 1→3 编号提示、fixture + 适配器齐备）
+- **Diff Anchor**: 待确认 —— Stage 02 脚手架尚未提交（基线应为 `feat(stage-01)` 之后的 `chore(stage-02): scaffold sse decoder`）
+- **Next Concrete Action**: 打开 `crates/pi-ai-core/src/sse.rs`，按 STEP 1→2→3 实现，然后：
   ```bash
-  cargo test -p pi-ai-core                   # 当前：15 passed（13 验收 + 2 transfer）
-  cargo run -p poll-playground               # poll/Waker 教学示例
+  cargo test -p pi-ai-core --test sse_decode   # 11 passed 后再往下
+  cargo test -p pi-ai-core --test sse_events   # 3 passed
   ```
 
 ## Roadmap & Mastery Log
@@ -26,7 +26,7 @@
 | Stage | Title | Target Capability ("In X, independently Y") | Dependencies | Functional | Transfer | Evidence / Card |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
 | 01 | 事件流内核与终止语义（v2 简化） | 在生产者与消费者并发运行时，独立实现可缓冲、可唤醒、`result()` 独立的 `AssistantMessageEventStream` | 无 | `pass` | `pass` | [01-event-stream-kernel.md](stages/01-event-stream-kernel.md) |
-| 02 | OpenAI-compatible SSE 增量解析 | 在任意字节分块与 UTF-8 截断下，独立把 Chat Completions SSE 流转成 text/thinking 事件，且不整体缓冲 | 01 | — | — | *(planned)* |
+| 02 | OpenAI-compatible SSE 增量解析 | 在任意字节分块与 UTF-8 截断下，独立把 Chat Completions SSE 流转成 text/thinking 事件，且不整体缓冲 | 01 | `pending` | `pending` | [02-sse-incremental-parsing.md](stages/02-sse-incremental-parsing.md) |
 | 03 | 工具调用流式聚合 | 在参数分片、index/id 交错时，独立归并 `toolcall_*` 事件并产出完整 `ToolCall` | 02 | — | — | *(planned)* |
 | 04 | 增量 JSON 参数快照 | 在参数文本未闭合/格式错误时，独立让 `toolcall_delta` 的 `partial.arguments` 实时可用 | 03 | — | — | *(planned)* |
 | 05 | 故障、取消与终结 | 在 abort、HTTP 错误、缺失 `finish_reason` 时，独立完成 error 事件、stop reason 与 usage 终结语义 | 03 | — | — | *(planned)* |
@@ -46,6 +46,7 @@
   - 机制确认（学习者口述，判定正确）：
     1. `push` 内部把 `consumer_waker` `take()` 出来并 `wake()`；**不需要存回去**，因为被叫醒的一方下次进入 `poll_next` 会登记一个新的 waker，且"槽有值"的语义就是"有人在睡"，叫醒后必须变回空槽。
     2. 槽为空时只入队不算丢事件：事件已在 `state.queue` 里，下次 `poll_next` 会 `pop_front` 取出。
+- **Stage 02 · Scaffold 已就绪**（脚手架自检：参考实现在 `/tmp` 副本中跑通 14/14，未写入学习仓库；当前仓库失败原因只有 `sse.rs` 的 `todo!()`）
 - **Stage 01 · 遗留可改进（非绕过）**：`push` 对**每条**事件都唤醒 `result_waker`，结果未就绪时会造成无意义的 result 重轮询；可在 `result.is_some()` 时才唤醒。
 
 ## Stuck Points & Deferred Re-checks
