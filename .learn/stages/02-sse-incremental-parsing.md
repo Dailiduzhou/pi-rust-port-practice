@@ -36,13 +36,20 @@ buffer: Vec<u8>   // 还没凑成完整帧的原始字节
 ### Source vs. Target Lens
 
 - **Reference Implementation**:
-  - `packages/ai/src/providers/openai-completions.ts`（`parseChunk`：从 `choices[0].delta` 取 `content` / `reasoning_content` / `finish_reason`）
-  - `packages/ai/src/providers/openai-completions.ts`（SSE 读取循环：按空行切帧、`data:` 前缀、`[DONE]` 结束）
+  - `packages/ai/src/providers/openai-completions.ts`（delta 提取：`choice.delta.content`、`reasoningFields = ["reasoning_content","reasoning","reasoning_text"]`、`choice.finish_reason`）
+  - `packages/ai/src/providers/openai-completions.ts`（`for await (const chunk of openaiStream)` 循环：`ensureTextBlock` / `ensureThinkingBlock` / `finishBlock` / `mapStopReason`）
   - `packages/ai/test/openai-completions.test.ts`（分片注入与增量断言）
-- **How the source does it**: 参考实现跑在 `fetch` 的 `ReadableStream` 上，用 `TextDecoder` 做"流式解码"（它内部保留跨 chunk 的不完整多字节尾巴），然后按 `\n\n` 切帧。
+  - 注意：SSE 字节切帧在 `openai` SDK 内部，参考实现里看不到，只能靠"Rust 无等价 SDK"这一点来设计本关。
+- **How the source does it**（**已核对真源码**）：参考实现**没有自己切帧**——它用官方 `openai` SDK 的 `client.chat.completions.create({ stream: true })`，然后用 `for await (const chunk of openaiStream)` 逐块消费；SSE 的按行/按空行切帧、`data:` 前缀剥离、`[DONE]` 处理、JSON 解析**全部在 SDK 内部**。参考实现这一层只做"chunk → delta → 事件"的映射。Rust 这边没有等价 SDK，所以本关把 SDK 内部那一层显式手写出来——这正是本关的学习点。
+- **与 pi 的已知差异（本关刻意简化，后续对齐）**：
+  - 取正文：pi 要求 `delta.content` 非 null 且 `length > 0`（空串不产事件）——**与脚手架一致**。
+  - 取思考：pi 依次尝试 `reasoning_content` → `reasoning` → `reasoning_text`，取第一个非空。本关只认 `reasoning_content`（transfer 里可以补）。
+  - 收尾：pi 在 `finish_reason` 缺失时**抛错**（变成 `error` 事件）；本关脚手架只是 `end(None)`（只关流、不伪造结果）——留到 Stage 05「故障、取消与终结」对齐。
+  - `finish_reason` 映射：pi 把 `content_filter` / 未知值判成 `error` 并带 `errorMessage`；本关脚手架默认落到 `Stop`。同属 Stage 05。
+  - pi 还顺带记录 `responseId` / `responseModel` / `usage`；本关不涉及（Stage 07 再补 usage/cost）。
 - **How the target language/runtime differs**:
-  - TS 的 `TextDecoder` 自带跨片 UTF-8 尾巴；Rust 的 `String::from_utf8` 是无状态的。本关的解法是**不逐片解码**——先当字节攒到帧边界，再整帧转字符串，于是根本不需要流式 UTF-8 解码器。
-  - TS 里 `for await (const chunk of res.body)` 帮你把字节流推过来；Rust 里"谁来喂 `push`"是调用方的事（本关由脚手架 `OpenAiSseAdapter::feed` 承担）。
+  - SSE 的字节流解码在 Rust 侧没有标准库支持（`String::from_utf8` 是无状态、无跨片尾巴的）；本关的解法是**不逐片解码**——先当字节攒到帧边界，再整帧转字符串，于是根本不需要流式 UTF-8 解码器。
+  - TS 里 SDK 的 `for await (const chunk of openaiStream)` 直接给出已解析的 JSON 对象；Rust 里"字节 → 帧 → JSON"三层都得自己接（本关由你的 `SseDecoder::push` + `parse_chat_chunk` 承担，"谁来喂字节"由脚手架 `OpenAiSseAdapter::feed` 承担）。
   - 参考实现的 `done` 判定混在读取循环里；Rust 侧拆成"解码器不懂语义 / 映射层只看单帧"两层，方便后面 Stage 06 换 Anthropic 协议时复用解码器。
 
 ## 3. New Observable Behavior
@@ -97,6 +104,7 @@ cargo test -p pi-ai-core --test sse_events   # 3 passed
 
 ## 7. Reference Pointers
 
-- 参考实现：`packages/ai/src/providers/openai-completions.ts`（SSE 读取 + `parseChunk`）、`packages/ai/test/openai-completions.test.ts`
+- 参考实现：`packages/ai/src/providers/openai-completions.ts`（delta → 事件映射、`mapStopReason`）、`packages/ai/test/openai-completions.test.ts`
+- 参考实现**不含** SSE 切帧代码：那部分在 `openai` npm SDK 里（可查 SDK 的 `Stream` 实现或 SSE 规范）
 - Rust 文档：`Vec::drain`、`slice::windows`、`str::strip_prefix`、`String::from_utf8_lossy`
 - 可选阅读：`tokio_util::codec::LinesCodec`（同样是"缓冲 + 找边界 + 吐出完整单元"的思路）

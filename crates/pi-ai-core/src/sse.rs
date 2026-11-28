@@ -68,7 +68,7 @@ impl SseDecoder {
     pub fn new() -> Self {
         // STEP 1（一步就好）
         // 空缓冲区 = `Vec::new()`，也就是 `Default`。
-        todo!("STEP 1: 构造空的 SseDecoder")
+        SseDecoder { buffer: Vec::new() }
     }
 
     /// 喂入一段任意边界的字节，返回**本次新凑出**的完整帧 `data:` 载荷（按到达顺序）。

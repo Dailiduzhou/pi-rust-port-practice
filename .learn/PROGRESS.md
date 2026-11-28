@@ -46,6 +46,7 @@
   - 机制确认（学习者口述，判定正确）：
     1. `push` 内部把 `consumer_waker` `take()` 出来并 `wake()`；**不需要存回去**，因为被叫醒的一方下次进入 `poll_next` 会登记一个新的 waker，且"槽有值"的语义就是"有人在睡"，叫醒后必须变回空槽。
     2. 槽为空时只入队不算丢事件：事件已在 `state.queue` 里，下次 `poll_next` 会 `pop_front` 取出。
+- **Stage 02 · 参考实现核对（学习者提问后复查）**：拉取 `packages/ai/src/providers/openai-completions.ts` 真源码逐条比对，修正了关卡文档里"参考实现自己按 `\n\n` 切帧"的错误说法——切帧实际在官方 `openai` SDK 内部；并新增"与 pi 的已知差异（刻意简化，Stage 05 对齐）"清单（`finish_reason` 缺失时 pi 抛错→error 事件、`content_filter`/未知值判 error、`reasoning`/`reasoning_text` 兜底字段、`responseId`/`usage`）。
 - **Stage 02 · Scaffold 已就绪**（脚手架自检：参考实现在 `/tmp` 副本中跑通 14/14，未写入学习仓库；当前仓库失败原因只有 `sse.rs` 的 `todo!()`）
 - **Stage 01 · 遗留可改进（非绕过）**：`push` 对**每条**事件都唤醒 `result_waker`，结果未就绪时会造成无意义的 result 重轮询；可在 `result.is_some()` 时才唤醒。
 
