@@ -53,6 +53,7 @@
 //! cargo test -p pi-ai-core --test tool_calls_events   # 接进事件流
 //! ```
 
+use serde_json::Value;
 use std::collections::HashMap;
 
 use crate::types::ToolCall;
@@ -171,6 +172,31 @@ pub fn parse_tool_call_fragments(data: &str) -> Vec<ToolCallFragment> {
     // 2) `value["choices"][0]["delta"]["tool_calls"].as_array()`
     // 3) 逐个元素映射成 `ToolCallFragment`，用 `.filter(|f| f != &ToolCallFragment::default())` 或
     //    显式判断"四个字段全 None 就跳过"
-    let _ = data;
-    todo!("STEP 3: JSON → Vec<ToolCallFragment>")
+    let Ok(value) = serde_json::from_str::<Value>(data) else {
+        return Vec::new();
+    };
+
+    let calls = &value["choices"][0]["delta"]["tool_calls"];
+    if let Some(calls) = calls.as_array() {
+        calls
+            .iter()
+            .map(|call| -> ToolCallFragment {
+                let index = {
+                    match call["index"].as_u64() {
+                        Some(index) => u32::try_from(index).ok(),
+                        None => None,
+                    }
+                };
+                ToolCallFragment {
+                    index,
+                    id: call["id"].as_str().map(str::to_owned),
+                    name: call["function"]["name"].as_str().map(str::to_owned),
+                    arguments: call["function"]["arguments"].as_str().map(str::to_owned),
+                }
+            })
+            .filter(|f| f != &ToolCallFragment::default())
+            .collect()
+    } else {
+        Vec::new()
+    }
 }

@@ -22,7 +22,8 @@
   - **[Rust 抽象] Trait 对象 / 枚举分发做多 Provider 抽象**：学习者自评有基础，将在 **Stage 06/07** 实证。
   - **[架构自由度] `mid` 档自主设计内部结构**：前两关均在 `early` 骨架下完成；已约定从 **Stage 04** 起将 Axis A 淡出至 `mid`（保留 Axis B 正交 API 小抄）以实证自主建模能力。
 - **Observed Gaps / Shaky（已观察到的薄弱点 / 需重点铺垫）**:
-  - **[正交 API 生疏 — 非核心概念缺口] Rust 标准库 / Crate API 记忆生疏**：Stage 01 启动时反馈久未写 Rust，Stage 02 初版在 `parse_chat_chunk` 中多用了两次 `Value::clone()` 与手写 4 路 `match`（随后在 `c311b38` 已整理为惯用借用 + 迭代器链）。*处置*：双轴脚手架保留 **Axis B（无关示例的 API 小抄）**，不因此压低 **Axis A（设计脚手架衰减）**。
+  - **[正交 API 生疏 — 非核心概念缺口] Rust 标准库 / Crate API 记忆生疏**：Stage 01 启动时反馈久未写 Rust，Stage 02 初版在 `parse_chat_chunk` 中多用了两次 `Value::clone()` 与手写 4 路 `match`（随后在 `c311b38` 已整理为惯用借用 + 迭代器链）；Stage 03 STEP 3 反馈对 `serde_json::Value` 的访问与取值方法不熟；首版把 JSON 节点直接当作 `Option<String>`，并把 `Option` 的迭代误当成数组元素的迭代。*处置*：双轴脚手架保留 **Axis B（无关示例的 API 小抄）**，不因此压低 **Axis A（设计脚手架衰减）**。
+  - **[Rust 所有权 — 待复核] 索引借用与按值移出**：Stage 03 STEP 3 已在代码中改成借用，但追问为何容器之后不用仍不能从索引移出；用 `Vec<String>` 区分移动整个容器与从 `Index::index` 返回的借用中移动元素。
   - **[Rust 进阶心智 — 自评陌生/未实战] `Pin` 投影与手写非 `Unpin` 异步状态机**：学习者明确反馈陌生；Stage 05/06 引入复合流/自定义状态机时需零剧透从底层展开（必要时可拆分前置微关卡）。
   - **[Rust 进阶心智 — 自评陌生/未实战] 取消安全（`Drop` 清理 + `tokio::select!` 中途取消）**：学习者明确反馈陌生（修正此前对 mini-redis 经历的过度推断）；Stage 05 必须补齐心智模型与故障注入验证。
   - **[协议 / 参考实现理解 — 自评陌生] 下游 4 块协议与领域规则**：① OpenAI `tool_calls` 流式分片多键归并（Stage 03）；② 增量/容错 JSON 参数快照解析（Stage 04）；③ Anthropic Messages SSE 事件协议（Stage 06）；④ 429/5xx 退避重试与 context overflow 识别（Stage 07）。每关进入前均需提供零剧透的**紧凑背景入门（Compact Primer）**。
@@ -83,6 +84,9 @@
 - **Stage 03 — 工具调用流式聚合**
   - **Diff Anchor**: `27ae637`（`chore(stage-03): scaffold tool call aggregation`）
   - **Functional**: `pending` — 脚手架已自检（参考实现在独立临时副本中跑通 53/53；当前仓库仅因 `crates/pi-ai-core/src/tool_calls.rs` 的 3 个 `todo!()` 失败；适配器已对不含 `tool_calls` 的 payload 快速短路以保护 Stage 02 绿灯）。
+    - STEP 3 首次验证：`cargo test -p pi-ai-core --test tool_calls parse_fragments` 编译未通过（`E0308`：字符串字段类型不匹配；`E0277`：迭代项是 `Vec<ToolCallFragment>` 而非单个分片）。
+    - STEP 3 复查同一命令：上述两处报错消失；新的 `E0308` 来自 `index` 的 `match` 两臂分别返回 `Result` 和 `Option`，已提示 `Result::ok()`。
+    - STEP 3 再次复查：补上 `.ok()` 和节点借用后已编译，`1 passed / 2 failed`；两个失败均是报文含 `function` 字段但产出的 `name` / `arguments` 为 `None`。
   - **Transfer**: `pending` — *(待 Functional 通过后解锁 Variation A / B / C + 口头机制题)*
   - **Transfer Attempts**: None
   - **Assisted Points**: None
