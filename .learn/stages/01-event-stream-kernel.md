@@ -30,7 +30,7 @@
 - **Reference Implementation**:
   - `packages/ai/src/utils/event-stream.ts#L26-L95`（`EventStream`：`FifoQueue`、`waiting` 队列、`push/end/result`）
   - `packages/ai/src/utils/event-stream.ts#L97-L135`（`AssistantMessageEventStream`：终止事件判定与 `durationMs`）
-  - `packages/ai/src/types.ts#L833-L849`（`AssistantMessageEvent` 联合类型）
+  - `packages/ai/src/types.ts`（`AssistantMessageEvent` 联合类型，文件内 L852 起）
   - `packages/ai/test/event-stream.test.ts#L6-L95`（缓冲、顺序、结束唤醒、显式结果）
 - **How the source does it**: TS 的 `EventStream` 同时实现 `AsyncIterable` 并提供 `result(): Promise<R>`。`push` 时如果有等待中的 iterator 就直接交付，否则入队。`end()` 唤醒所有等待者。`done`/`error` 由构造函数传入的闭包识别。
 - **How the target language/runtime differs**:
@@ -103,7 +103,7 @@ cargo run -p pi-ai-core --example stream_demo
 
 ## 7. Reference Pointers
 
-- 参考实现：`packages/ai/src/utils/event-stream.ts`、`src/types.ts#L833-L849`、`test/event-stream.test.ts`
+- 参考实现（已在本地检出 v1.7.0 核对）：`packages/ai/src/utils/event-stream.ts`（`EventStream` L26-L95、`AssistantMessageEventStream` L97-L135）、`packages/ai/src/types.ts`（`AssistantMessageEvent` L852 起）、`packages/ai/test/event-stream.test.ts`
 - Rust 文档（只查需要的部分）：`std::collections::VecDeque`、`std::task::Waker`、`std::sync::Mutex`、`futures_core::Stream::poll_next`、`futures_util::future::poll_fn`、`Pin::get_mut`
 - tokio tutorial *Async in depth*：`Future` 与 `Poll` 契约、Task wake ups with `Waker`（`Delay` 例子）、执行器循环
 - tokio 源码里同一形状的"标准答案"：`tokio::sync::mpsc::Receiver::poll_recv`（内部就是"队列 → 终态 → 登记 waker"）

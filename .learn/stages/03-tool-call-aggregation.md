@@ -44,10 +44,12 @@ by_id:    id    -> block   // 兜底：有些 provider 的后续分片只带 id
 ### Source vs. Target Lens
 
 - **Reference Implementation**:
-  - `packages/ai/src/providers/openai-completions.ts`（`StreamingToolCallBlock`、`toolCallBlocksByIndex`、`toolCallBlocksById`、`ensureToolCallBlock`）
-  - 同文件（`finishBlock`：`block.arguments = parseStreamingJson(block.partialArgs)`，然后删掉 `partialArgs` / `streamIndex` 再发 `toolcall_end`）
-  - `packages/ai/src/utils/json-parse.ts`（`parseStreamingJson`，Stage 04 才用）
-- **How the source does it**: `ensureToolCallBlock` 先按 `streamIndex` 查 `toolCallBlocksByIndex`，查不到再按 `toolCall.id` 查 `toolCallBlocksById`；都查不到就新建块、登记两个 map、push `toolcall_start`。命中后补写 `id` / `name`，把 `function.arguments` 追加到 `partialArgs`，并用 `parseStreamingJson(partialArgs)` 让 `arguments` **每一帧都可用**（→ Stage 04 的主题）。
+  - `packages/ai/src/api/openai-completions.ts`（`StreamingToolCallBlock`、`toolCallBlocksByIndex`、`toolCallBlocksById`、`ensureToolCallBlock`）
+  - 同文件（`finishBlock` 的 `toolCall` 分支：`Object.assign(block, input.arguments.finish())` 之后再发 `toolcall_end`）
+  - `packages/ai/src/utils/json-parse.ts`（`parseToolCallArguments`：**收尾解析**，坏参数 → `arguments = {}` + `argumentsError`；另有 `parseStreamingJson`，Stage 04 才用）
+  - `packages/ai/src/utils/streaming-json.ts`（`ToolCallArgumentsStream`：参考实现的**增量**参数解析器，Stage 04 才用）
+- **How the source does it**（已按 v1.7.0 源码核对）: `ensureToolCallBlock` 先按 `streamIndex` 查 `toolCallBlocksByIndex`，查不到再按 `toolCall.id` 查 `toolCallBlocksById`；都查不到就新建块、登记两个 map、push `toolcall_start`，并返回 `{ block, state }`。命中后补写 `id` / `name`，把 `function.arguments` 交给 `state.input.arguments.append(delta)`（`ToolCallArgumentsStream`），让 `arguments` **每一帧都可用**（→ Stage 04 的主题）。收尾时 `input.arguments.finish()` 合并进块，再发 `toolcall_end`。
+- **当前上游比本关多出来的东西（本关刻意忽略）**：`ToolCallInput` 还支持 grammar / custom 工具（`custom: { name, input }` 分支、`GrammarToolInputJsonBuffer`）、思考块的 replay 数据（`applyStreamedReplayData`）、OpenRouter 的 `native_finish_reason`。这些在 Rust 侧都不影响"双索引归并"这个核心。
 - **How the target language/runtime differs**:
   - TS 里 `blocks` 是对象数组、map 存的是**对象引用**，所以"补写 id"是直接改对象；Rust 里必须存**下标**（`HashMap<u32, usize>`），否则撞借用检查器——本关脚手架已经给出这个形状。
   - 参考实现的 `partialArgs` 是块上的临时字段，`finishBlock` 里 `delete` 掉；Rust 里用并列的 `partial_args: Vec<String>` 承载，`finish(self)` 消费自己天然完成清理。
@@ -103,6 +105,6 @@ cargo test -p pi-ai-core --test tool_calls_events   # 4 passed
 
 ## 7. Reference Pointers
 
-- 参考实现：`packages/ai/src/providers/openai-completions.ts#ensureToolCallBlock`、`#finishBlock`
+- 参考实现：`packages/ai/src/api/openai-completions.ts#ensureToolCallBlock`、`#finishBlock`
 - Rust 文档：`HashMap::entry().or_insert()`、`Vec::push_str`（在 `String` 上）、`serde_json::Value::Object`、`u32::try_from`
 - 可选阅读：`serde_json::from_str::<Value>` 与 `Value::as_object` 的区别（本关 `arguments` 的类型是 `Map<String, Value>`，不是 `Value`）
