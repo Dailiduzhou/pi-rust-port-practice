@@ -9,14 +9,14 @@
 - **Repo Mode**: `standalone learning repo`（当前 `pi-rust-port-practice`）
 
 ## Current Pointer
-- **Current Stage**: `02` — `OpenAI-compatible SSE 增量解析` ([02-sse-incremental-parsing.md](stages/02-sse-incremental-parsing.md))
-- **Status**: `ready_for_next_stage`
-- **Scaffolding Tier**: `early-`（与 01 同密度：`buffer` 字段已给出、STEP 1→3 编号提示、fixture + 适配器齐备）
-- **Diff Anchor**: `011b227`（`chore(stage-02): add differential split guards`，含脚手架 + 差分守卫）
-- **Next Concrete Action**: Stage 02 已全部关闭（Functional + Transfer）。可选收尾：按 idiom 建议重构 `sse.rs`（双重拷贝、闭包→`fn`、分隔符表 + `filter_map`/`min_by_key`）；随后按需生成 Stage 03（工具调用流式聚合）。原命令：
+- **Current Stage**: `03` — `工具调用流式聚合` ([03-tool-call-aggregation.md](stages/03-tool-call-aggregation.md))
+- **Status**: `in_progress`
+- **Scaffolding Tier**: `early-`（与 01/02 同密度：`ToolCallBuilder` 四个字段已给出、3 个 STEP、fixture + 适配器齐备）
+- **Diff Anchor**: 待确认 —— Stage 03 脚手架尚未提交（基线应为 `chore(stage-03): scaffold tool call aggregation`）
+- **Next Concrete Action**: 打开 `crates/pi-ai-core/src/tool_calls.rs`，建议顺序 STEP 3（分片解析）→ STEP 1（`merge` 双索引归并）→ STEP 2（`finish` 解析参数），然后：
   ```bash
-  cargo test -p pi-ai-core --test sse_decode   # 11 passed 后再往下
-  cargo test -p pi-ai-core --test sse_events   # 3 passed
+  cargo test -p pi-ai-core --test tool_calls          # 12 passed
+  cargo test -p pi-ai-core --test tool_calls_events   # 4 passed
   ```
 
 ## Roadmap & Mastery Log
@@ -27,7 +27,7 @@
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
 | 01 | 事件流内核与终止语义（v2 简化） | 在生产者与消费者并发运行时，独立实现可缓冲、可唤醒、`result()` 独立的 `AssistantMessageEventStream` | 无 | `pass` | `pass` | [01-event-stream-kernel.md](stages/01-event-stream-kernel.md) |
 | 02 | OpenAI-compatible SSE 增量解析 | 在任意字节分块与 UTF-8 截断下，独立把 Chat Completions SSE 流转成 text/thinking 事件，且不整体缓冲 | 01 | `pass` | `pass` | [02-sse-incremental-parsing.md](stages/02-sse-incremental-parsing.md) |
-| 03 | 工具调用流式聚合 | 在参数分片、index/id 交错时，独立归并 `toolcall_*` 事件并产出完整 `ToolCall` | 02 | — | — | *(planned)* |
+| 03 | 工具调用流式聚合 | 在参数分片、index/id 交错时，独立归并 `toolcall_*` 事件并产出完整 `ToolCall` | 02 | `pending` | `pending` | [03-tool-call-aggregation.md](stages/03-tool-call-aggregation.md) |
 | 04 | 增量 JSON 参数快照 | 在参数文本未闭合/格式错误时，独立让 `toolcall_delta` 的 `partial.arguments` 实时可用 | 03 | — | — | *(planned)* |
 | 05 | 故障、取消与终结 | 在 abort、HTTP 错误、缺失 `finish_reason` 时，独立完成 error 事件、stop reason 与 usage 终结语义 | 03 | — | — | *(planned)* |
 | 06 | Anthropic 适配器与统一抽象 | 在第二种协议下，独立复用内核并引入 adapter 抽象，处理 `message_start/message_stop` 校验与不同 SSE 解码规则 | 05 | — | — | *(planned)* |
@@ -61,6 +61,7 @@
 - **Stage 02 · Transfer — pass**（Variation B：协议怪相）
   - 命令：`cargo test -p pi-ai-core` → **37 passed / 0 failed**（queue 5 + sse_decode 13 + sse_events 3 + transfer 2 + transfer_sse 6 + wake_result 8）；`cargo clippy -p pi-ai-core --all-targets` 零警告。
   - diff 审查（`git diff 011b227 -- crates/pi-ai-core/src/sse.rs`，+67/−2）：帧级改成"收集 `data_lines` → 非空才 `join("\n")` 出一条载荷"，是通用实现，未硬编码任何 fixture 文本；`text.lines()` 让 CRLF 行尾 `\r` 自动不进入载荷。
+- **Stage 03 · Scaffold 已就绪**（脚手架自检：参考实现在 `/tmp` 副本中跑通 **53/53**（含前两关 37 个），未写入学习仓库；当前仓库失败原因只有 `tool_calls.rs` 的 3 个 `todo!()`。另修掉一个脚手架缺陷：适配器对不含 `tool_calls` 的 payload 快速短路，避免 Stage 02 的测试被本关的 `todo!()` 拖红。）
 - **Stage 02 · Scaffold 已就绪**（脚手架自检：参考实现在 `/tmp` 副本中跑通 14/14，未写入学习仓库；当前仓库失败原因只有 `sse.rs` 的 `todo!()`）
 - **Stage 01 · 遗留可改进（非绕过）**：`push` 对**每条**事件都唤醒 `result_waker`，结果未就绪时会造成无意义的 result 重轮询；可在 `result.is_some()` 时才唤醒。
 

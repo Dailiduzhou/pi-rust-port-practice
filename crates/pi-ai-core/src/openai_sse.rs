@@ -9,6 +9,7 @@
 
 use crate::event_stream::AssistantMessageEventStream;
 use crate::sse::{parse_chat_chunk, SseDecoder};
+use crate::tool_calls::{parse_tool_call_fragments, ToolCallBuilder};
 use crate::types::{
     AssistantMessage, AssistantMessageEvent, ContentBlock, DoneReason, StopReason,
 };
@@ -21,6 +22,10 @@ pub struct OpenAiSseAdapter {
     partial: AssistantMessage,
     text_index: Option<usize>,
     thinking_index: Option<usize>,
+    /// Stage 03：`tool_calls` 分片的归并器（学习者实现）。
+    tool_calls: ToolCallBuilder,
+    /// 工具调用块在 `partial.content` 里的起始下标（在第一个工具调用出现时确定）。
+    tool_call_offset: Option<usize>,
     finished: bool,
 }
 
@@ -36,6 +41,8 @@ impl OpenAiSseAdapter {
             partial,
             text_index: None,
             thinking_index: None,
+            tool_calls: ToolCallBuilder::new(),
+            tool_call_offset: None,
             finished: false,
         }
     }
@@ -50,6 +57,7 @@ impl OpenAiSseAdapter {
         let payloads = self.decoder.push(chunk);
         for payload in payloads {
             self.handle_payload(&payload);
+            self.handle_tool_call_fragments(&payload);
         }
     }
 
@@ -119,6 +127,61 @@ impl OpenAiSseAdapter {
         }
     }
 
+    /// 处理一条 payload 里的 `tool_calls` 分片（Stage 03）。
+    ///
+    /// 注意它和 `parse_chat_chunk` 各自解析一遍 JSON：分层换来的是"文本/思考"和"工具调用"
+    /// 两条逻辑互不干扰，代价是同一条 payload 被解析两次（本关刻意接受）。
+    fn handle_tool_call_fragments(&mut self, payload: &str) {
+        // 快速短路：没有 tool_calls 的 payload 完全不会进入学习者实现的代码，
+        // 所以 Stage 02 的测试（纯文本/思考响应）不依赖本关是否写完。
+        if !payload.contains("\"tool_calls\"") {
+            return;
+        }
+        let fragments = parse_tool_call_fragments(payload);
+        if fragments.is_empty() {
+            return;
+        }
+
+        if self.tool_call_offset.is_none() {
+            self.tool_call_offset = Some(self.partial.content.len());
+        }
+        let offset = self.tool_call_offset.unwrap_or_default();
+
+        for fragment in fragments {
+            let outcome = self.tool_calls.merge(fragment);
+            self.sync_tool_call_blocks();
+            let content_index = offset + outcome.index;
+
+            if outcome.started {
+                self.stream.push(AssistantMessageEvent::ToolCallStart {
+                    content_index,
+                    partial: self.partial.clone(),
+                });
+            }
+            self.stream.push(AssistantMessageEvent::ToolCallDelta {
+                content_index,
+                delta: outcome.delta,
+                partial: self.partial.clone(),
+            });
+        }
+    }
+
+    /// 把归并器当前的状态同步进 `partial` 快照（脚手架逻辑，学习者不用管）。
+    fn sync_tool_call_blocks(&mut self) {
+        let Some(offset) = self.tool_call_offset else {
+            return;
+        };
+        let snapshots: Vec<_> = self.tool_calls.blocks().to_vec();
+        for (position, block) in snapshots.into_iter().enumerate() {
+            let content_index = offset + position;
+            if content_index < self.partial.content.len() {
+                self.partial.content[content_index] = ContentBlock::ToolCall(block);
+            } else {
+                self.partial.content.push(ContentBlock::ToolCall(block));
+            }
+        }
+    }
+
     fn finish_with(&mut self, reason: &str) {
         let (stop_reason, done_reason) = match reason {
             "length" => (StopReason::Length, DoneReason::Length),
@@ -126,6 +189,26 @@ impl OpenAiSseAdapter {
             _ => (StopReason::Stop, DoneReason::Stop),
         };
         self.partial.stop_reason = stop_reason;
+
+        // Stage 03：先收尾工具调用（解析完整参数 + toolcall_end），再收尾思考/正文。
+        if self.tool_call_offset.is_some() {
+            let parsed = std::mem::take(&mut self.tool_calls).finish();
+            let offset = self.tool_call_offset.unwrap_or_default();
+            for (position, tool_call) in parsed.into_iter().enumerate() {
+                let content_index = offset + position;
+                let block = ContentBlock::ToolCall(tool_call.clone());
+                if content_index < self.partial.content.len() {
+                    self.partial.content[content_index] = block;
+                } else {
+                    self.partial.content.push(block);
+                }
+                self.stream.push(AssistantMessageEvent::ToolCallEnd {
+                    content_index,
+                    tool_call,
+                    partial: self.partial.clone(),
+                });
+            }
+        }
 
         if let Some(index) = self.thinking_index {
             let content = self
