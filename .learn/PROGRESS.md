@@ -67,6 +67,7 @@
   - ~~`packages/ai/src/types.ts#L833-L849`~~ → `AssistantMessageEvent` 从 L852 起（改为不写行号）。
   - 核对通过：`packages/ai/src/utils/event-stream.ts`（`FifoQueue` / `waiting` / `finalResultPromise`，L26-L95 与 L97-L135 范围正确）、`packages/ai/test/event-stream.test.ts`、`packages/ai/src/providers/faux.ts`、`packages/ai/src/utils/json-parse.ts`（`parseToolCallArguments` / `parseStreamingJson`）、`packages/ai/src/utils/streaming-json.ts`（`ToolCallArgumentsStream`）。
   - 版本号：v1.6.0 → **v1.7.0**。教训：凡引用参考实现，先在本地检出里 `test -e` 确认文件存在，再谈行号。
+- **Stage 03 · 关卡背景已细化**：补了"这一层在 agent 回合里的位置（①请求→②SSE→③聚合→④事件→⑤执行→⑥toolResult 回灌）"、"为什么参数是字符串分片（LLM 逐 token 生成）"、`tool_calls[]` 字段携带矩阵（谁带何时带）、四类归并 bug 与抓它们的测试、Rust 侧"map 存下标不存引用"的所有权推导、以及两条上游 issue（复用 index 拼参数 / 空 custom 丢参数）作为"规则为何绕"的动机。transfer 增补 Variation C。
 - **Stage 03 · Scaffold 已就绪**（脚手架自检：参考实现在 `/tmp` 副本中跑通 **53/53**（含前两关 37 个），未写入学习仓库；当前仓库失败原因只有 `tool_calls.rs` 的 3 个 `todo!()`。另修掉一个脚手架缺陷：适配器对不含 `tool_calls` 的 payload 快速短路，避免 Stage 02 的测试被本关的 `todo!()` 拖红。）
 - **Stage 02 · Scaffold 已就绪**（脚手架自检：参考实现在 `/tmp` 副本中跑通 14/14，未写入学习仓库；当前仓库失败原因只有 `sse.rs` 的 `todo!()`）
 - **Stage 01 · 遗留可改进（非绕过）**：`push` 对**每条**事件都唤醒 `result_waker`，结果未就绪时会造成无意义的 result 重轮询；可在 `result.is_some()` 时才唤醒。
