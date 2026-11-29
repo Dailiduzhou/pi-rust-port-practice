@@ -29,7 +29,7 @@
   - **[协议 / 参考实现理解 — 自评陌生] 下游 4 块协议与领域规则**：① OpenAI `tool_calls` 流式分片多键归并（Stage 03）；② 增量/容错 JSON 参数快照解析（Stage 04）；③ Anthropic Messages SSE 事件协议（Stage 06）；④ 429/5xx 退避重试与 context overflow 识别（Stage 07）。每关进入前均需提供零剧透的**紧凑背景入门（Compact Primer）**。
   - **[历史已修复，轻度留意] `poll` 内禁止 `.await`**：Stage 01 初次编写曾触发 E0728，经 `poll-playground` 与 Transfer 口述确认已掌握；Stage 05/06 再涉底层 `poll` 时自然复核。
 - **Uncertain / To Check Next（接下来 1–2 关待验证前置）**:
-  - **Stage 03**：① OpenAI `tool_calls[]` 双键（`index`/`id`）归并及晚到 `id` 回填登记能否零绕过通过；② `Vec + HashMap<Key, usize>` 借用分离的实战掌握度与口头机制解释；③ `serde_json::Map<String, Value>` 与 `Value::Object` 区分。
+  - **Stage 03**：① OpenAI `tool_calls[]` 双键（`index`/`id`）归并及晚到 `id` 回填登记能否零绕过通过；② `Vec + HashMap<Key, usize>` 借用分离的实战掌握度与口头机制解释；③ `serde_json::Map<String, Value>` 与 `Value::Object` 区分；④ `MergeOutcome` 与最终 `ToolCall` 的职责、报文 `index` / 内部下标 / 事件 `content_index` 的区分（应学习者请求，已补入关卡背景）。
   - **Stage 04**：① 首次切入 `mid + API cheat-sheet`（无预设内部字段）时的自主状态机拆解节奏；② 未闭合 JSON 字符串/对象容错解析的边界处理。
 
 ## Current Pointer

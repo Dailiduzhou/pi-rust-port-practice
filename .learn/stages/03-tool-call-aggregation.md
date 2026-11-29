@@ -88,6 +88,18 @@ LLM 本质上是逐 token 生成文本的。当模型要输出 `{"path":"a.txt"}
 
 因此 Rust 最惯用的形态是把“对象图”压平为**数组（`Vec`）+ 下标表（`HashMap<Key, usize>`）**：两张 map 只存 `usize` 位置，真正读写时再通过 `blocks[i]` 和 `partial_args[i]` 各自独立借用。
 
+#### `MergeOutcome`：单次归并的结果，不是最终工具调用
+
+`ToolCallFragment` 是输入，描述**提供方这次送来了什么**；`MergeOutcome` 是 `merge` 更新归并器后交给适配器的返回值，描述**这片落到哪一块、是不是新块、这次追加了什么**。完整 `ToolCall` 的最终参数等 `finish()` 才会解析。
+
+| 字段 | 含义 | 适配器拿它做什么 |
+| :--- | :--- | :--- |
+| `index: usize` | 归并器内部 `blocks` 的下标，不是报文的 `ToolCallFragment.index` | 加上第一个工具块在 `partial.content` 中的起始下标，得到事件的 `content_index` |
+| `started: bool` | **本次**是否新建了块，而不是有没有收到 `id` 或参数 | 只有 `true` 才先发 `toolcall_start` |
+| `delta: String` | **本次**追加的参数文本，不是累积文本，也不是解析后的对象。没带参数或参数为空串时，这里都是空串 | 每次归并都发 `toolcall_delta`，空串也照发 |
+
+例如，归并器起初为空，消息里已有一个文本块。第一个工具分片带报文 `index = 7`、`id = "call_x"`、空参数；它的内部下标是 `0`，事件下标是 `1`，所以先发 `start` 再发空的 `delta`。下一片只带同一 `id` 和参数文本 `{}`，仍对应内部下标 `0` 和事件下标 `1`，但只发 `delta`，不再发 `start`。这层分工让 `merge` 只负责归并，不必知道 SSE 事件怎么发。
+
 ### Core Concept & Invariants
 
 核心问题不是“拼字符串”，而是**先判定“当前分片归属哪一个实体块”**。面对四种真实分片形态：
