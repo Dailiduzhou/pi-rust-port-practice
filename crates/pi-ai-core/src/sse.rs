@@ -41,6 +41,8 @@
 //! cargo test -p pi-ai-core --test sse_events   # 接进 Stage 01 的事件流
 //! ```
 
+use serde_json::Value;
+
 /// 一帧 Chat Completions delta 里我们关心的字段。
 ///
 /// 三个字段都为 `None` 时，这一帧没有需要上报的信息（例如 `role` 帧、空 delta 帧、`[DONE]`）。
@@ -88,7 +90,47 @@ impl SseDecoder {
         //    空行、`:` 开头的注释、`event:` / `id:` / `retry:` 一律忽略。
         // 6) 一帧里可以有多条 `data:` 行——按 SSE 规范要用 `\n` 拼接；本 fixture 里每帧只有一条，
         //    先按"逐行收集"实现即可。
-        todo!("STEP 2: 增量切帧 + 提取 data 载荷")
+        self.buffer.extend_from_slice(chunk);
+        let mut payloads = Vec::new();
+        let find_frame_end = |x: &[u8]| -> Option<(usize, usize)> {
+            let lf = x.windows(2).position(|w| w == b"\n\n");
+            let crlf = x.windows(4).position(|w| w == b"\r\n\r\n");
+            match (lf, crlf) {
+                (Some(a), Some(b)) => {
+                    if a < b {
+                        Some((a, 2_usize))
+                    } else {
+                        Some((b, 4_usize))
+                    }
+                }
+                (Some(a), None) => Some((a, 2_usize)),
+                (None, Some(b)) => Some((b, 4_usize)),
+                (None, None) => None,
+            }
+        };
+
+        while let Some((frame_end, sep_len)) = find_frame_end(&self.buffer) {
+            let frame = self.buffer.drain(..frame_end).collect::<Vec<u8>>();
+            self.buffer.drain(..sep_len);
+
+            let text = String::from_utf8_lossy(&frame);
+            let mut data_lines = Vec::new();
+            for line in text.lines() {
+                if line.starts_with(":") {
+                    continue;
+                }
+                if let Some(rest) = line.strip_prefix("data:") {
+                    let data_line = rest.strip_prefix(' ').unwrap_or(rest);
+                    data_lines.push(data_line);
+                }
+            }
+
+            if !data_lines.is_empty() {
+                payloads.push(data_lines.join("\n"));
+            }
+        }
+
+        payloads
     }
 
     /// 还没被凑成完整帧的字节数（测试用它确认"半帧确实留在缓冲区里"）。
@@ -114,5 +156,28 @@ pub fn parse_chat_chunk(data: &str) -> Option<ChatDelta> {
     // 4) 同样取 `reasoning_content`
     // 5) 取 `value["choices"][0]["finish_reason"].as_str()`（可能为 null → `as_str()` 返回 None）
     // 6) 三个字段全 None 就返回 None，否则 `Some(ChatDelta { .. })`
-    todo!("STEP 3: JSON 帧 → ChatDelta")
+    if data.starts_with("[DONE]") {
+        return None;
+    }
+    let value: Value = serde_json::from_str(data).ok()?;
+    let element = value["choices"][0].clone();
+    let delta = element["delta"].clone();
+    let content = delta["content"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    let reasoning_content = delta["reasoning_content"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    let finish_reason = element["finish_reason"].as_str().map(str::to_string);
+
+    match (&content, &reasoning_content, &finish_reason) {
+        (None, None, None) => None,
+        (_, _, _) => Some(ChatDelta {
+            text: content,
+            thinking: reasoning_content,
+            finish_reason,
+        }),
+    }
 }
