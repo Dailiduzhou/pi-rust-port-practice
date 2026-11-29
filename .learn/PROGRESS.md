@@ -12,7 +12,7 @@
 - **Current Stage**: `03` — `工具调用流式聚合` ([03-tool-call-aggregation.md](stages/03-tool-call-aggregation.md))
 - **Status**: `in_progress`
 - **Scaffolding Tier**: `early-`（与 01/02 同密度：`ToolCallBuilder` 四个字段已给出、3 个 STEP、fixture + 适配器齐备）
-- **Diff Anchor**: 待确认 —— Stage 03 脚手架尚未提交（基线应为 `chore(stage-03): scaffold tool call aggregation`）
+- **Diff Anchor**: `27ae637`（`chore(stage-03): scaffold tool call aggregation`）
 - **Next Concrete Action**: 打开 `crates/pi-ai-core/src/tool_calls.rs`，建议顺序 STEP 3（分片解析）→ STEP 1（`merge` 双索引归并）→ STEP 2（`finish` 解析参数），然后：
   ```bash
   cargo test -p pi-ai-core --test tool_calls          # 12 passed
