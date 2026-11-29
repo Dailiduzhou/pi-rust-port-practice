@@ -1,110 +1,115 @@
 # Stage 02: OpenAI-compatible SSE 增量解析
 
-> **Scaffolding Tier**: `early-`（与 Stage 01 同密度：状态字段已给出、STEP 1→3 编号提示、API 小抄、fixture + 适配器已备好） | **Primary Concept**: 字节流 → 帧边界的增量切分（跨片状态、帧级解码、绝不整体缓冲） | **Playbook Lens**: `reference-port + language-feature`
+> **Scaffolding Tier**: `early + API cheat-sheet`（原标注 `early-`，给出状态字段、分步骨架与 API 小抄） | **Primary Concept**: 字节流 → 帧边界的增量切分（跨分片状态、帧级 UTF-8 解码、绝不整体缓冲） | **Playbook Lens**: `reference-port + language-feature`
 
-## 1. The Problem & Learning Goal
+## 1. Why This Stage Exists & Learning Goal
 
-- **Why this stage exists now**: Stage 01 造好了"事件流"这个容器，但里面还没有事件从网络上流进来。真实 provider 交给你的是**任意切分**的字节：一帧可能被切成十片，也可能三帧挤在一片里；JSON 里的 `你好` 会被切在多字节 UTF-8 的中间。解码器必须跨 `push` 调用保存"半帧状态"，才能做到边收边产。
-- **Learning Goal**: 在任意字节分片、`\n\n` / `\r\n\n` 混用、多字节字符被切开、以及出现注释帧和非 `data:` 字段的情况下，你能独立实现 `SseDecoder::push`（增量切帧）与 `parse_chat_chunk`（JSON 帧 → `ChatDelta`），且第一批事件在 body 还没收完时就已经产出。
-- **Revisited from earlier stages**: Stage 01 的 `AssistantMessageEventStream` 直接复用（你的实现已经够用，本关不改它）。
+- **当前缺口 / 失败模式**: Stage 01 已经建好“事件流”容器，但还没有真实协议字节流能驱动它。网络层吐给解析器的是任意边界切分的字节块：一帧 SSE 可能被切成十片，三帧也可能粘在同一片里，多字节 UTF-8 字符（如中文 `你好`）更可能被一刀劈在字节中间。直接按片解码会乱码，按行提前切会破坏帧完整性。
+- **在整条路线中的位置**: 承接 Stage 01 的 `AssistantMessageEventStream`（直接复用，不改其代码），把裸网络字节变成逐帧 `ChatDelta` 与 `thinking_*`/`text_*` 事件；同时为 Stage 03（工具调用分片解析）和 Stage 06（Anthropic SSE 协议复用解码器）打下增量切帧层。
+- **跳过或绕过的代价**: 如果等 HTTP body 收完再整体 `split("\n\n")`，流式交互彻底退化为非流式；如果对每个 chunk 直接 `String::from_utf8`，遇到跨片中文就会出现乱码或解码失败；如果只在新 chunk 内找分隔符，分隔符被切开（如 `\r\n` + `\r\n` 分属两片）就会丢帧。
+- **Learning Goal**: 在任意字节分片、`\n\n` / `\r\n\r\n` 混用、多字节 UTF-8 字符被切开、以及存在注释帧和非 `data:` 字段的情况下，你能独立实现 `SseDecoder::push`（增量切帧）与 `parse_chat_chunk`（JSON 帧 → `ChatDelta`），且第一批事件在 body 未收完前就已产出。
+- **Revisited from earlier stages**: 直接复用 Stage 01 的 `AssistantMessageEventStream` 观察增量事件到达。
 
-## 2. Core Concept
+## 2. Background Knowledge & Core Concept
 
-SSE 的语法极小：**一帧 = 若干行 + 一个空行结尾**；`data: <payload>` 是载荷，其他字段（`event:` / `id:` / `retry:`）和以 `:` 开头的注释都忽略。
+### Knowledge Calibration Note
+- **Assumed solid（1 行衔接）**: Stage 01 的双通道事件流与增量消费模型。
+- **Unpacked here**: SSE 线协议帧边界与多 `data:` 行合并规则、UTF-8 多字节跨分片截断原理、OpenAI Chat Completions chunk 的 JSON 形状，以及“参考实现由 npm `openai` SDK 隐藏切帧层而 Rust 必须显式实现”的边界差异。
+- **校准结论（已归档）**: 本关已完成 Functional（31 passed）+ Transfer B（协议怪相 6 passed，总 37 passed）+ 惯用化重构（`c311b38`），核心心智已晋升至 `Verified / Solid`。
 
-增量解码的唯一难点是**边界不在你手里**。所以核心状态就一个：
+### Background Knowledge Supplement *(Calibrated to Learner Level — Zero-Spoiler)*
+- **SSE 线协议极简语法**：SSE 是纯文本事件流，一帧由若干行字段组成，并以一个**空行**（`\n\n` 或 `\r\n\r\n`）作为帧结束标志。只有 `data:` 开头的行携带载荷（冒号后最多剥掉一个格式空格）；以 `:` 开头的行是心跳/注释，`event:`/`id:`/`retry:` 等在本关忽略；同一帧内若有多条 `data:` 行，按规范用 `\n` 拼接为一条载荷。
+- **为什么 UTF-8 不能按片解码**：UTF-8 用 1–4 个字节编码一个字符（例如汉字占 3 字节）。TCP 分片可能在任意字节边界断开，导致前一片末尾残留半个字符、后一片开头是续字节。如果把缓冲区保留为原始字节 `Vec<u8>`，只在找到完整帧边界（ASCII 空行必然落在字符边界上）后才整帧转字符串，跨片 UTF-8 问题就天然消失。
+- **为什么参考实现里找不到切帧代码**：TypeScript 版 `pi-ai` 直接调用官方 `openai` SDK 的 `for await (const chunk of openaiStream)`，切帧、`data:` 剥离、`[DONE]` 识别和 JSON 解析全在 SDK 内部；Rust 侧没有等价封装，因此必须把解码器与 delta 映射两层显式建出来。
 
-```
-buffer: Vec<u8>   // 还没凑成完整帧的原始字节
-```
+### Core Concept & Invariants
 
-每次 `push(chunk)`：
+增量解码的唯一难点是**分片边界不受你控制**，核心状态是跨 `push` 持久保存的原始字节缓冲区 `buffer: Vec<u8>`：
 
-1. 追加到 `buffer` 尾部；
-2. **找帧结束位置**（`\n\n` 或 `\r\n\r\n`，取更早出现的那个）；
-3. 找到就 `drain` 出这一帧、`drain` 掉分隔符、解析出 `data:` 载荷；
-4. 循环继续，直到 `buffer` 里再也没有完整帧；
-5. 返回本次新产出的载荷列表（可能是空 Vec，也可能多条）。
+1. 新分片到达后先追加到 `buffer` 尾部；
+2. 只要 `buffer` 中还存在帧分隔符（`\n\n` 或 `\r\n\r\n`，取**最早出现**的字节位置），就持续切出完整帧并移出正文与分隔符；
+3. 对整帧文本提取 `data:` 载荷（帧内多条 `data:` 行按 `\n` 合并，无 `data:` 行则跳过）；
+4. 未凑齐帧结束符的半帧留在 `buffer` 中，等待下一次 `push`。
 
 关键不变量（也是抗绕过核心）：
-
-- **按帧解码，不按片解码**：`String::from_utf8` 只在帧边界（必然是字符边界）上做，多字节字符被切开这件事自动消失。反过来，如果你对每个 `chunk` 先 `from_utf8`，遇到 `你好` 被切成两半就会得到乱码。
-- **半帧留在 `buffer` 里**，不能为了"这次有输出"就按行提前切。
-- **一次 `push` 可以产出多帧**，所以必须是循环而不是 `if`。
-- 解码器**不认识语义**：`[DONE]` 原样作为载荷返回，由 `parse_chat_chunk` 决定它没意义。
+- **按帧解码，绝不按片解码**：只在完整帧边界做 UTF-8 转换。
+- **半帧滞留缓冲区**：不得按单行提前吐出半帧。
+- **一次 `push` 可产出 0 帧或多帧**：必须是循环处理而非单次 `if`。
+- **解码器语义无关**：`[DONE]` 作为普通 `data:` 载荷原样返回，由上层 `parse_chat_chunk` 判定其无业务 delta。
 
 ### Source vs. Target Lens
 
 - **Reference Implementation**:
   - `packages/ai/src/api/openai-completions.ts`（delta 提取：`choice.delta.content`、`reasoningFields = ["reasoning_content","reasoning","reasoning_text"]`、`choice.finish_reason`）
-  - `packages/ai/src/api/openai-completions.ts`（`for await (const chunk of openaiStream)` 循环：`ensureTextBlock` / `ensureThinkingBlock` / `finishBlock` / `mapStopReason`）
+  - 同文件（`for await (const chunk of openaiStream)`：`ensureTextBlock` / `ensureThinkingBlock` / `finishBlock` / `mapStopReason`）
   - `packages/ai/test/openai-completions-reasoning.test.ts`（分片注入与增量断言）
-  - 注意：SSE 字节切帧在 `openai` SDK 内部，参考实现里看不到，只能靠"Rust 无等价 SDK"这一点来设计本关。
-- **How the source does it**（**已核对真源码**）：参考实现**没有自己切帧**——它用官方 `openai` SDK 的 `client.chat.completions.create({ stream: true })`，然后用 `for await (const chunk of openaiStream)` 逐块消费；SSE 的按行/按空行切帧、`data:` 前缀剥离、`[DONE]` 处理、JSON 解析**全部在 SDK 内部**。参考实现这一层只做"chunk → delta → 事件"的映射。Rust 这边没有等价 SDK，所以本关把 SDK 内部那一层显式手写出来——这正是本关的学习点。
-- **与 pi 的已知差异（本关刻意简化，后续对齐）**：
-  - 取正文：pi 要求 `delta.content` 非 null 且 `length > 0`（空串不产事件）——**与脚手架一致**。
-  - 取思考：pi 依次尝试 `reasoning_content` → `reasoning` → `reasoning_text`，取第一个非空。本关只认 `reasoning_content`（transfer 里可以补）。
-  - 收尾：pi 在 `finish_reason` 缺失时**抛错**（变成 `error` 事件）；本关脚手架只是 `end(None)`（只关流、不伪造结果）——留到 Stage 05「故障、取消与终结」对齐。
-  - `finish_reason` 映射：pi 把 `content_filter` / 未知值判成 `error` 并带 `errorMessage`；本关脚手架默认落到 `Stop`。同属 Stage 05。
-  - pi 还顺带记录 `responseId` / `responseModel` / `usage`；本关不涉及（Stage 07 再补 usage/cost）。
+  - 注意：SSE 字节切帧位于 `openai` npm SDK 内部，参考源码中不可见。
+- **How the source does it**（按 v1.7.0 核对）: 依赖 `openai` SDK 输出已解析的 JSON chunk，自身只负责把 `chunk.choices[0].delta` 映射成事件流。
+- **与 `pi-ai` 的已知差异（本关刻意简化，后续对齐）**:
+  - 正文：`delta.content` 非空才产事件（与脚手架一致）。
+  - 思考：`pi-ai` 依次兜底 `reasoning_content` → `reasoning` → `reasoning_text`；本关只认 `reasoning_content`。
+  - 收尾：`pi-ai` 在缺失 `finish_reason` 时抛错转 `error` 事件，并把 `content_filter`/未知值判为 error；本关脚手架先用 `end(None)` / 默认 `Stop`（留至 Stage 05 对齐）。
+  - `responseId` / `responseModel` / `usage` 留至 Stage 05/07 补齐。
 - **How the target language/runtime differs**:
-  - SSE 的字节流解码在 Rust 侧没有标准库支持（`String::from_utf8` 是无状态、无跨片尾巴的）；本关的解法是**不逐片解码**——先当字节攒到帧边界，再整帧转字符串，于是根本不需要流式 UTF-8 解码器。
-  - TS 里 SDK 的 `for await (const chunk of openaiStream)` 直接给出已解析的 JSON 对象；Rust 里"字节 → 帧 → JSON"三层都得自己接（本关由你的 `SseDecoder::push` + `parse_chat_chunk` 承担，"谁来喂字节"由脚手架 `OpenAiSseAdapter::feed` 承担）。
-  - 参考实现的 `done` 判定混在读取循环里；Rust 侧拆成"解码器不懂语义 / 映射层只看单帧"两层，方便后面 Stage 06 换 Anthropic 协议时复用解码器。
+  - Rust 标准库无有状态流式 UTF-8 解码器，通过“原始字节攒帧 + 帧级解码”优雅规避。
+  - Rust 侧将“字节 → 帧载荷（`SseDecoder`）”与“单帧 JSON → `ChatDelta`（`parse_chat_chunk`）”解耦，便于 Stage 06 切换 Anthropic 协议时直接复用或对照。
 
 ## 3. New Observable Behavior
 
-- `cargo test -p pi-ai-core --test sse_decode` → 13 passed（整段/逐字节/怪分片/全位置二段切/抽样三段切结果一致、半帧滞留、CRLF、注释与非 data 字段、JSON 映射）。
-- `cargo test -p pi-ai-core --test sse_events` → 3 passed（事件序列 `start → thinking_* → text_* → thinking_end → text_end → done`、半截 body 就有事件、没有 `finish_reason` 时只关流不伪造结果）。
-- 整体：`cargo test -p pi-ai-core` → 31 passed（Stage 01 的 15 + 本关 16）。
+- `cargo test -p pi-ai-core --test sse_decode` → `13 passed`（整段/逐字节/怪分片/全位置二段切/抽样三段切结果一致、半帧滞留、CRLF、注释与非 `data:` 字段、JSON 映射）。
+- `cargo test -p pi-ai-core --test sse_events` → `3 passed`（事件序列 `start → thinking_* → text_* → thinking_end → text_end → done`、半截 body 即产出事件、无 `finish_reason` 不伪造结果）。
+- 加上 Transfer B 后全套 `cargo test -p pi-ai-core` → `37 passed`（含 Stage 01 的 15 个）。
 
 ## 4. Code Entrypoints & Implementation Scope
 
 ### What You Implement (Learner Owns)
 
-`crates/pi-ai-core/src/sse.rs`，三个 STEP：
+`crates/pi-ai-core/src/sse.rs` 中的 3 个入口：
 
-| STEP | 函数 | 要做的事 |
+| STEP | 函数 | 契约职责 |
 | :--- | :--- | :--- |
-| 1 | `SseDecoder::new()` | 空缓冲区（一行） |
-| 2 | `SseDecoder::push(&mut self, chunk) -> Vec<String>` | 追加 → 循环找帧边界（`\n\n` / `\r\n\r\n`，取更早）→ `drain` 出帧和分隔符 → 逐行取 `data:` → 返回载荷列表 |
-| 3 | `parse_chat_chunk(data: &str) -> Option<ChatDelta>` | `[DONE]`/坏 JSON → `None`；`content` / `reasoning_content` 非空才取值；`finish_reason` 原样带出 |
+| 1 | `SseDecoder::new()` | 构造空字节缓冲区 |
+| 2 | `SseDecoder::push(&mut self, chunk) -> Vec<String>` | 增量缓冲、双分隔符取最早切帧、帧级提取并合并 `data:` 载荷 |
+| 3 | `parse_chat_chunk(data: &str) -> Option<ChatDelta>` | `[DONE]` / 坏 JSON → `None`；非空 `content`/`reasoning_content` 与 `finish_reason` 映射 |
 
-- **已给出的形状**：`SseDecoder { buffer: Vec<u8> }`、`ChatDelta { text, thinking, finish_reason }`、`pending_bytes()`（测试用来确认半帧滞留）。
-- **API 小抄**写在文件头：`extend_from_slice` / `windows(n).position` / `drain(..n)` / `from_utf8_lossy` / `strip_prefix` / `serde_json::from_str(...).ok()?` / `["a"]["b"][0].as_str()`。
-- **不要改签名**：`src/openai_sse.rs` 适配器依赖这三个入口。
+- **Design freedom**（Axis A：`early` 档）：`SseDecoder`、`ChatDelta`、`pending_bytes()` 及方法签名已固定（`src/openai_sse.rs` 依赖这三个入口），专注实现增量切帧与 JSON 映射逻辑。
+- **Orthogonal API cheat-sheet**（Axis B）：文件头附有 `extend_from_slice`、`slice::windows`、`Vec::drain`、`String::from_utf8_lossy`、`str::strip_prefix`、`serde_json::Value` 索引等无关示例用法。
 
 ### What Is Prepared for You (Scaffold & Harness)
 
-- `crates/pi-ai-core/fixtures/chat_completions_stream.sse`：7 帧真实形状响应（role 帧 + thinking 帧用 CRLF + `: ping` 注释帧 + 两个含中文的 text 帧 + `finish_reason:"stop"` + `[DONE]`）。
-- `crates/pi-ai-core/src/openai_sse.rs`：`OpenAiSseAdapter`（维护 `partial` 快照、发 `*_start` / `*_delta` / `*_end` / `done`）+ `feed_in_chunks(adapter, body, chunk_sizes)`（复现网络分片）。
-- `crates/pi-ai-core/tests/sse_decode.rs`（11 个，含逐字节与 8 种分片大小对照）、`tests/sse_events.rs`（3 个集成测试）。
-- `crates/poll-playground/`：上一关的 poll/Waker 教学 crate 仍可随时跑。
+- `crates/pi-ai-core/fixtures/chat_completions_stream.sse`：7 帧真实形状响应（role 帧 + CRLF thinking 帧 + `: ping` 注释帧 + 含中文 text 帧 + `finish_reason:"stop"` + `[DONE]`）。
+- `crates/pi-ai-core/src/openai_sse.rs`：`OpenAiSseAdapter` 与 `feed_in_chunks` 分片喂入工具。
+- `crates/pi-ai-core/tests/sse_decode.rs`（13 个，含全位置二段切与抽样三段切差分守卫）、`tests/sse_events.rs`（3 个集成测试）、`tests/transfer_sse.rs`（6 个协议怪相测试）。
 
 ## 5. Acceptance Command & Anti-Bypass Criteria
 
-```bash
-cargo test -p pi-ai-core --test sse_decode   # 13 passed
-cargo test -p pi-ai-core --test sse_events   # 3 passed
-```
-
-- **Anti-bypass invariant**：
-  - **不许整体缓冲**：`first_frame_is_returned_before_the_rest_arrives` 只喂第一帧就要求 `push` 立刻返回 1 条；`events_arrive_before_the_whole_body_is_fed` 只喂到第 2 帧就要求已产出 `thinking_start`。
-  - **不许按片解码**：`one_byte_at_a_time_is_identical` 逐字节喂入（多字节 UTF-8 必然被切开），结果必须与整段喂入完全一致。
-  - **不许按行提前切**：`incomplete_frame_stays_in_the_buffer` 少喂两个字节时必须返回空 Vec 且 `pending_bytes() > 0`。
-  - 不许把 fixture 里的具体 JSON 文本硬编码进 `sse.rs`（`parse_chat_chunk` 必须对任意同形 JSON 成立；坏 JSON 返回 `None`）。
-  - 禁止 `unsafe` / 全局可变状态 / `std::process` 之类绕开。
+- **Run command**:
+  ```bash
+  cargo test -p pi-ai-core --test sse_decode   # 13 passed
+  cargo test -p pi-ai-core --test sse_events   # 3 passed
+  cargo test -p pi-ai-core --test transfer_sse # 6 passed（Transfer B）
+  ```
+- **Suggested narrow focus**:
+  ```bash
+  cargo test -p pi-ai-core --test sse_decode first_frame_is_returned_before_the_rest_arrives
+  ```
+- **Expected result**: 上述测试全部通过，且 `cargo clippy -p pi-ai-core --all-targets` 零警告。
+- **Anti-bypass invariant**:
+  - **禁止整体缓冲**：只喂第 1 帧就必须返回载荷；只喂到第 2 帧就必须产出 `thinking_start`。
+  - **禁止按片解码**：逐字节喂入（强制切开多字节 UTF-8）必须与整段喂入输出完全一致。
+  - **禁止按行提前切**：未收到空行分隔符时必须返回空 Vec 且 `pending_bytes() > 0`。
+  - **禁止硬编码 fixture**：`parse_chat_chunk` 须对任意同形 JSON 生效，坏 JSON 返回 `None`。
+  - 禁止 `unsafe` / 全局可变状态绕过。
 
 ## 6. Transfer Challenge *(Unlocked after Functional Pass)*
 
-- ~~**Variation A（边界扰动）**~~ → **已升级为常驻测试**：`every_two_way_split_is_identical`（`for split in 0..=BODY.len()` 全部两段切）与 `sampled_three_way_splits_are_identical`（抽样三段切）。已用"只在新的那一片里找帧边界"的典型 bug 验证过：这两个测试 + `one_byte_at_a_time` + `incomplete_frame_stays_in_the_buffer` 会同时变红。
-- **Variation B（协议怪相）**：构造 `data:` 后**没有空格**的帧（`data:{"a":1}`）、一行里多个 `data:` 字段、以及帧末尾残留 `\r` 的混用情况，让它和 `\n\n` 帧共存。
-- **口头机制题**：为什么"逐片 `String::from_utf8`"会炸，而"攒到帧边界再 `from_utf8`"不会？如果你把 `buffer` 换成 `String`（UTF-8 文本缓冲）会发生什么？
-- 可以明确说"跳过 transfer"；跳过会单独记录并在后续 Stage（03 工具调用分片）自然复检。
+- ~~**Variation A（边界扰动）**~~ → 已升级为常驻差分守卫：`every_two_way_split_is_identical`（全位置 `0..=len` 两段切）与 `sampled_three_way_splits_are_identical`（抽样三段切），并已做负向验证。
+- **已选定并通过的 Variation B（协议怪相）**：`crates/pi-ai-core/tests/transfer_sse.rs`（6 个测试），覆盖 `data:{...}` 无格式空格、单帧内多条 `data:` 行按 `\n` 合并、`data:` 空值、CRLF 与 LF 混用以及跨多条 `data:` 行拆分 JSON。
+- **口头机制题（延伸思考）**：为什么逐片 `String::from_utf8` 会失败而攒到帧边界不会？若把 `buffer` 换成 `String` 会发生什么？
 
 ## 7. Reference Pointers
 
-- 参考实现：`packages/ai/src/api/openai-completions.ts`（delta → 事件映射、`mapStopReason`）、`packages/ai/test/openai-completions-reasoning.test.ts`
-- 参考实现**不含** SSE 切帧代码：那部分在 `openai` npm SDK 里（可查 SDK 的 `Stream` 实现或 SSE 规范）
+- 参考实现（v1.7.0 核对）：`packages/ai/src/api/openai-completions.ts`（delta → 事件映射、`mapStopReason`）、`packages/ai/test/openai-completions-reasoning.test.ts`
+- SSE 规范参考：WHATWG Server-Sent Events（帧分隔符与多 `data:` 字段拼接规则）
 - Rust 文档：`Vec::drain`、`slice::windows`、`str::strip_prefix`、`String::from_utf8_lossy`
-- 可选阅读：`tokio_util::codec::LinesCodec`（同样是"缓冲 + 找边界 + 吐出完整单元"的思路）
+- 可选阅读：`tokio_util::codec::LinesCodec`（同样的“字节缓冲 + 边界切分 + 产出完整帧”模式）
