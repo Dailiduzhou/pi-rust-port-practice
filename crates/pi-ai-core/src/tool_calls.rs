@@ -85,7 +85,6 @@ pub struct MergeOutcome {
 
 /// 把 `tool_calls` 分片归并成完整的工具调用块。
 #[derive(Debug, Default)]
-#[allow(dead_code)] // 骨架期字段还没被读取时不刷警告
 pub struct ToolCallBuilder {
     /// 已归并出的工具调用（按首次出现顺序）。
     blocks: Vec<ToolCall>,
@@ -120,8 +119,63 @@ impl ToolCallBuilder {
         // 提示：查找那一步最容易写歪成"index 和 id 都必须命中"。先把"用哪个键命中"想清楚，
         //      再考虑登记（`by_index.insert` / `by_id.insert`）。注意块内已有的 `id`
         //      可能是空串（首帧没给），所以"补写"的判断是 `block.id.is_empty()`。
-        let _ = fragment;
-        todo!("STEP 1: 用 index / id 双索引归并分片")
+        let mut block_idx = fragment
+            .index
+            .and_then(|idx| self.by_index.get(&idx).copied());
+
+        if block_idx.is_none() {
+            block_idx = fragment
+                .id
+                .as_ref()
+                .and_then(|id| self.by_id.get(id).copied());
+        }
+
+        let (index, is_started) = if let Some(idx) = block_idx {
+            let block = &mut self.blocks[idx];
+
+            if block.id.is_empty() {
+                if let Some(id) = fragment.id.as_deref().filter(|s| !s.is_empty()) {
+                    self.by_id.insert(id.to_owned(), idx);
+                    block.id = id.to_owned();
+                }
+            }
+
+            fragment
+                .index
+                .map(|index| self.by_index.entry(index).or_insert(idx));
+
+            if block.name.is_empty() {
+                if let Some(name) = fragment.name {
+                    block.name = name;
+                }
+            }
+            (idx, false)
+        } else {
+            let new_idx = self.blocks.len();
+            if let Some(idx) = &fragment.index {
+                self.by_index.entry(*idx).or_insert(new_idx);
+            }
+            if let Some(id) = fragment.id.as_deref().filter(|s| !s.is_empty()) {
+                self.by_id.insert(id.to_owned(), new_idx);
+            }
+            let block = ToolCall {
+                id: fragment.id.unwrap_or_default(),
+                name: fragment.name.unwrap_or_default(),
+                ..Default::default()
+            };
+            self.blocks.push(block);
+            let args = String::new();
+            self.partial_args.push(args);
+            (new_idx, true)
+        };
+
+        let delta = fragment.arguments.unwrap_or_default();
+        self.partial_args[index].push_str(&delta);
+        MergeOutcome {
+            index,
+            started: is_started,
+            delta,
+        }
     }
 
     /// 收尾：把攒下的参数原始文本解析成 JSON 对象。
@@ -138,7 +192,26 @@ impl ToolCallBuilder {
         // STEP 2
         // `self.blocks.into_iter().zip(self.partial_args)` 拿到 (块, 参数文本) 对，
         // 逐个解析后 `collect()` 回去。
-        todo!("STEP 2: 解析累积的参数文本")
+        self.blocks
+            .into_iter()
+            .zip(self.partial_args)
+            .map(|(mut block, raw_arg)| -> ToolCall {
+                if !raw_arg.is_empty() {
+                    match serde_json::from_str::<Value>(&raw_arg) {
+                        Ok(Value::Object(arg)) => {
+                            block.arguments = arg;
+                        }
+                        Ok(_) => {
+                            block.arguments_error = Some("传入的参数不是对象".into());
+                        }
+                        Err(err) => {
+                            block.arguments_error = Some(err.to_string());
+                        }
+                    }
+                }
+                block
+            })
+            .collect()
     }
 
     /// 只看不拿走：适配器用它把当前状态同步进 `partial` 快照。（脚手架已实现）
@@ -177,26 +250,22 @@ pub fn parse_tool_call_fragments(data: &str) -> Vec<ToolCallFragment> {
     };
 
     let calls = &value["choices"][0]["delta"]["tool_calls"];
-    if let Some(calls) = calls.as_array() {
-        calls
-            .iter()
-            .map(|call| -> ToolCallFragment {
-                let index = {
-                    match call["index"].as_u64() {
-                        Some(index) => u32::try_from(index).ok(),
-                        None => None,
-                    }
-                };
-                ToolCallFragment {
-                    index,
-                    id: call["id"].as_str().map(str::to_owned),
-                    name: call["function"]["name"].as_str().map(str::to_owned),
-                    arguments: call["function"]["arguments"].as_str().map(str::to_owned),
-                }
-            })
-            .filter(|f| f != &ToolCallFragment::default())
-            .collect()
-    } else {
-        Vec::new()
-    }
+    let Some(calls) = calls.as_array() else {
+        return Vec::new();
+    };
+    calls
+        .iter()
+        .map(|call| -> ToolCallFragment {
+            let index = call["index"]
+                .as_u64()
+                .and_then(|idx| u32::try_from(idx).ok());
+            ToolCallFragment {
+                index,
+                id: call["id"].as_str().map(str::to_owned),
+                name: call["function"]["name"].as_str().map(str::to_owned),
+                arguments: call["function"]["arguments"].as_str().map(str::to_owned),
+            }
+        })
+        .filter(|f| f != &ToolCallFragment::default())
+        .collect()
 }
