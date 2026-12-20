@@ -6,12 +6,14 @@ pub mod event_stream;
 pub mod faux;
 pub mod openai_sse;
 pub mod sse;
+pub mod streaming_json;
 pub mod tool_calls;
 pub mod types;
 
 pub use event_stream::AssistantMessageEventStream;
 pub use openai_sse::{feed_in_chunks, OpenAiSseAdapter};
 pub use sse::{parse_chat_chunk, ChatDelta, SseDecoder};
+pub use streaming_json::parse_streaming_json;
 pub use tool_calls::{
     parse_tool_call_fragments, MergeOutcome, ToolCallBuilder, ToolCallFragment,
 };
