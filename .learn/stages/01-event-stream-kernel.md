@@ -5,10 +5,10 @@
 ## 1. Why This Stage Exists & Learning Goal
 
 - **当前缺口 / 失败模式**: 项目启动时还没有承载流式输出的统一容器。所有 provider 适配器最终都必须产出同一种东西：一条可被 agent 循环边收边处理的助手消息事件流，同时调用方还需要一个与消费节奏解耦的最终 `AssistantMessage` 结果。如果不先解决“异步生产 + 顺序缓冲 + 唤醒 + 终止语义”，后续 SSE 与工具调用解析都会无处落脚。
-- **在整条路线中的位置**: 这是整条移植路线的最小可运行垂直切片（Anchor Slice），直接对应参考实现的核心基础设施 `EventStream` / `AssistantMessageEventStream`。它为 Stage 02（OpenAI SSE 解码）、Stage 03（工具调用聚合）直至 Stage 06（Anthropic 适配器复用）提供统一出口。
+- **在整条路线中的位置**: 这是整条移植路线的最小可运行垂直切片（Anchor Slice），直接对应参考实现的核心基础设施 `EventStream` / `AssistantMessageEventStream`。它为 Stage 02（OpenAI SSE 解码）、Stage 03（工具调用聚合）、Stage 05（异步取消与终结）直至 Stage 07（Anthropic 适配器复用）提供统一出口。
 - **跳过或绕过的代价**: 若用一次性 `Vec` 收集整条响应再返回，会破坏增量流式不变量（首 token 延迟退化为整句延迟）；若忽略 `Waker` 登记或混淆两条通道的唤醒槽，消费者或 `result()` 会在并发任务中永久挂起或丢失终止事件。
 - **Learning Goal**: 在生产者与消费者处于不同任务、事件可能先于消费到达的情况下，你能独立实现 `AssistantMessageEventStream`：事件不丢不乱、等待者被正确唤醒、`done`/`error`/`end` 三种终止路径语义与参考实现一致、`result()` 与事件消费互不依赖。
-- **本关刻意不考**: 自己设计内部状态布局、手写 `Future` 类型、`Pin` 投影、取消语义（留至 Stage 05）。
+- **本关刻意不考**: 自己设计内部状态布局、手写 `Future` 类型、`Pin` 投影（留至 Stage 06）、取消语义（留至 Stage 05）。
 
 ## 2. Background Knowledge & Core Concept
 

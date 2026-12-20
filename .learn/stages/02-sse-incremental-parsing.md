@@ -5,7 +5,7 @@
 ## 1. Why This Stage Exists & Learning Goal
 
 - **当前缺口 / 失败模式**: Stage 01 已经建好“事件流”容器，但还没有真实协议字节流能驱动它。网络层吐给解析器的是任意边界切分的字节块：一帧 SSE 可能被切成十片，三帧也可能粘在同一片里，多字节 UTF-8 字符（如中文 `你好`）更可能被一刀劈在字节中间。直接按片解码会乱码，按行提前切会破坏帧完整性。
-- **在整条路线中的位置**: 承接 Stage 01 的 `AssistantMessageEventStream`（直接复用，不改其代码），把裸网络字节变成逐帧 `ChatDelta` 与 `thinking_*`/`text_*` 事件；同时为 Stage 03（工具调用分片解析）和 Stage 06（Anthropic SSE 协议复用解码器）打下增量切帧层。
+- **在整条路线中的位置**: 承接 Stage 01 的 `AssistantMessageEventStream`（直接复用，不改其代码），把裸网络字节变成逐帧 `ChatDelta` 与 `thinking_*`/`text_*` 事件；同时为 Stage 03（工具调用分片解析）、Stage 06（拉取式 `SseFrameStream` 保留 `event:` 字段）和 Stage 07（Anthropic SSE 适配器）打下增量切帧层。
 - **跳过或绕过的代价**: 如果等 HTTP body 收完再整体 `split("\n\n")`，流式交互彻底退化为非流式；如果对每个 chunk 直接 `String::from_utf8`，遇到跨片中文就会出现乱码或解码失败；如果只在新 chunk 内找分隔符，分隔符被切开（如 `\r\n` + `\r\n` 分属两片）就会丢帧。
 - **Learning Goal**: 在任意字节分片、`\n\n` / `\r\n\r\n` 混用、多字节 UTF-8 字符被切开、以及存在注释帧和非 `data:` 字段的情况下，你能独立实现 `SseDecoder::push`（增量切帧）与 `parse_chat_chunk`（JSON 帧 → `ChatDelta`），且第一批事件在 body 未收完前就已产出。
 - **Revisited from earlier stages**: 直接复用 Stage 01 的 `AssistantMessageEventStream` 观察增量事件到达。
@@ -49,10 +49,10 @@
   - 正文：`delta.content` 非空才产事件（与脚手架一致）。
   - 思考：`pi-ai` 依次兜底 `reasoning_content` → `reasoning` → `reasoning_text`；本关只认 `reasoning_content`。
   - 收尾：`pi-ai` 在缺失 `finish_reason` 时抛错转 `error` 事件，并把 `content_filter`/未知值判为 error；本关脚手架先用 `end(None)` / 默认 `Stop`（留至 Stage 05 对齐）。
-  - `responseId` / `responseModel` / `usage` 留至 Stage 05/07 补齐。
+  - `responseId` / `responseModel` / `usage` 留至 Stage 05 补齐。
 - **How the target language/runtime differs**:
   - Rust 标准库无有状态流式 UTF-8 解码器，通过“原始字节攒帧 + 帧级解码”优雅规避。
-  - Rust 侧将“字节 → 帧载荷（`SseDecoder`）”与“单帧 JSON → `ChatDelta`（`parse_chat_chunk`）”解耦，便于 Stage 06 切换 Anthropic 协议时直接复用或对照。
+  - Rust 侧将“字节 → 帧载荷（`SseDecoder`）”与“单帧 JSON → `ChatDelta`（`parse_chat_chunk`）”解耦，便于 Stage 06 升级为保留 `event:` 的拉取式 `SseFrameStream` 并在 Stage 07 切换 Anthropic 协议时直接复用。
 
 ## 3. New Observable Behavior
 

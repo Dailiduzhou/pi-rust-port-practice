@@ -18,7 +18,7 @@
 
 - **Learning Goal**: 在分片交错（`index` 0/1 穿插、同帧多元素）、键不完整（只带 `id`、`id` 晚到、首片参数为空串）、参数为半截或非法 JSON（含非对象 JSON）同时出现时，你能独立实现 `parse_tool_call_fragments` 与 `ToolCallBuilder`，产出 `id` / `name` / `arguments` 与 `toolcall_start` / `toolcall_delta` / `toolcall_end` 事件均与参考实现一致的结果。
 - **Revisited from earlier stages**: Stage 01 事件流与 Stage 02 `SseDecoder` 全程复用，验证增量分片透传链路。
-- **本关刻意不做**: 实时增量 JSON 快照（让每帧 `partial.arguments` 可用）→ Stage 04；参数修复（`repairJson`）、错误事件与缺失 `finish_reason` 终结 → Stage 05；实际工具执行与回灌 → 不在移植范围内。
+- **本关刻意不做**: 实时增量 JSON 快照（让每帧 `partial.arguments` 可用）→ Stage 04；异步流驱动、错误事件、取消与缺失 `finish_reason` 终结 → Stage 05；实际工具执行与回灌 → 不在移植范围内。
 
 ## 2. Background Knowledge & Core Concept
 
